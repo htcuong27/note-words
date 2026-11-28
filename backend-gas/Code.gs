@@ -4,13 +4,15 @@
  * Entry points (`doGet`, `doPost`) and shared schema/config constants.
  * All `.gs` files in `backend-gas/` share the same Google Apps Script global scope:
  *   - Code.gs            : Constants, `doGet`, `doPost`, HTTP helpers
+ *   - Auth.gs            : Google OAuth2 token verification, allowlist & ownership checks
  *   - Handlers.gs        : Action handlers (`handleGetWords`, `handleAddWord`, etc.)
  *   - SheetRepository.gs : Google Sheets lookup, row serialization, date formatting
  *   - Services.gs        : Auto-translation, Datamuse IPA lookup, server-side SM-2
  *
  * Sheet Columns (Row 1 Headers):
  *   A: id | B: word | C: meaning | D: context | E: sourceUrl | F: createdAt
- *   G: repetition | H: interval | I: easeFactor | J: nextReviewDate | K: lastReviewedAt | L: phonetic
+ *   G: repetition | H: interval | I: easeFactor | J: nextReviewDate | K: lastReviewedAt
+ *   L: phonetic | M: ownerEmail
  */
 
 const DEFAULT_LANG = "English";
@@ -28,6 +30,7 @@ const SHEET_HEADERS = [
   "nextReviewDate",
   "lastReviewedAt",
   "phonetic",
+  "ownerEmail",
 ];
 
 const DEFAULT_SM2 = {
@@ -42,39 +45,15 @@ const LANG_TRANSLATE_MAP = {
 
 /**
  * HTTP GET handler
- * Query params:
- *   - action: "getWords" (default)
- *   - lang: Sheet tab name (default: "English")
- *   - dueOnly: "true" | "1" to return only words due on or before today
+ * Unauthenticated GET requests are disabled to prevent leaking Google tokens in URLs.
+ * Use POST with `{ action: "GET_WORDS", idToken, lang, dueOnly }`.
  */
-function doGet(e) {
-  try {
-    const params = (e && e.parameter) || {};
-    const action = params.action || "getWords";
-    const lang = sanitizeSheetName(params.lang || DEFAULT_LANG);
-
-    if (action === "getWords") {
-      const dueOnly = params.dueOnly === "true" || params.dueOnly === "1";
-      const words = handleGetWords(lang, dueOnly);
-      return jsonResponse({
-        success: true,
-        lang: lang,
-        dueOnly: dueOnly,
-        count: words.length,
-        data: words,
-      });
-    }
-
-    return jsonResponse({
-      success: false,
-      error: "Unsupported GET action: " + action,
-    });
-  } catch (err) {
-    return jsonResponse({
-      success: false,
-      error: err.message || String(err),
-    });
-  }
+function doGet() {
+  return jsonResponse({
+    success: false,
+    code: "METHOD_NOT_ALLOWED",
+    error: "GET is disabled when authentication is enabled. Use POST with a Google token.",
+  });
 }
 
 /**
@@ -94,13 +73,20 @@ function withScriptLock(fn) {
  * HTTP POST handler
  * Expects JSON body (sent with Content-Type: text/plain;charset=utf-8 to avoid CORS preflight,
  * or application/json from server/curl):
- *   { action: "ADD_WORD" | "UPDATE_REVIEW" | "EDIT_WORD" | "DELETE_WORD", lang?: "English", ... }
+ *   {
+ *     action: "AUTH_ME" | "GET_WORDS" | "ADD_WORD" | "UPDATE_REVIEW" | "EDIT_WORD" | "DELETE_WORD",
+ *     idToken?: "<google-id-token>",
+ *     accessToken?: "<google-access-token>",
+ *     lang?: "English",
+ *     ...
+ *   }
  */
 function doPost(e) {
   try {
     if (!e || !e.postData || !e.postData.contents) {
       return jsonResponse({
         success: false,
+        code: "BAD_REQUEST",
         error: "Missing request body.",
       });
     }
@@ -111,18 +97,47 @@ function doPost(e) {
     } catch (parseErr) {
       return jsonResponse({
         success: false,
+        code: "BAD_REQUEST",
         error: "Invalid JSON payload: " + parseErr.message,
       });
     }
 
+    const user = authenticateRequest(payload);
     const action = payload.action;
+
+    if (action === "AUTH_ME") {
+      return jsonResponse({
+        success: true,
+        action: action,
+        user: {
+          email: user.email,
+          name: user.name,
+          picture: user.picture,
+          isAdmin: user.isAdmin,
+        },
+      });
+    }
+
     const lang = sanitizeSheetName(payload.lang || DEFAULT_LANG);
 
     switch (action) {
+      case "GET_WORDS": {
+        const dueOnly = payload.dueOnly === true || payload.dueOnly === "true" || payload.dueOnly === "1";
+        const words = handleGetWords(lang, dueOnly, user.email);
+        return jsonResponse({
+          success: true,
+          action: action,
+          lang: lang,
+          dueOnly: dueOnly,
+          count: words.length,
+          data: words,
+        });
+      }
+
       case "ADD_WORD": {
         // handleAddWord performs external translate/IPA fetches outside the lock
         // and acquires ScriptLock only for the atomic duplicate check + row insert.
-        const result = handleAddWord(lang, payload);
+        const result = handleAddWord(lang, payload, user.email);
         return jsonResponse({
           success: true,
           action: action,
@@ -134,7 +149,7 @@ function doPost(e) {
 
       case "UPDATE_REVIEW": {
         const updated = withScriptLock(function () {
-          return handleUpdateReview(lang, payload);
+          return handleUpdateReview(lang, payload, user.email);
         });
         return jsonResponse({
           success: true,
@@ -146,7 +161,7 @@ function doPost(e) {
 
       case "EDIT_WORD": {
         const edited = withScriptLock(function () {
-          return handleEditWord(lang, payload);
+          return handleEditWord(lang, payload, user.email);
         });
         return jsonResponse({
           success: true,
@@ -158,7 +173,7 @@ function doPost(e) {
 
       case "DELETE_WORD": {
         const deletedId = withScriptLock(function () {
-          return handleDeleteWord(lang, payload);
+          return handleDeleteWord(lang, payload, user.email);
         });
         return jsonResponse({
           success: true,
@@ -171,12 +186,14 @@ function doPost(e) {
       default:
         return jsonResponse({
           success: false,
+          code: "BAD_REQUEST",
           error: "Unsupported POST action: " + action,
         });
     }
   } catch (err) {
     return jsonResponse({
       success: false,
+      code: err && err.code ? err.code : "INTERNAL_ERROR",
       error: err.message || String(err),
     });
   }
@@ -184,7 +201,14 @@ function doPost(e) {
 
 function sanitizeSheetName(name) {
   const cleaned = String(name || DEFAULT_LANG).trim();
-  return cleaned || DEFAULT_LANG;
+  if (!cleaned) {
+    return DEFAULT_LANG;
+  }
+  // Block reserved internal tabs (e.g. _Users, _Config) and invalid Google Sheets characters
+  if (cleaned.charAt(0) === "_" || /[:\\/?*\[\]]/.test(cleaned) || cleaned.length > 50) {
+    throw createAuthError("FORBIDDEN", "Invalid or reserved sheet tab name: " + cleaned);
+  }
+  return cleaned;
 }
 
 function jsonResponse(payload) {

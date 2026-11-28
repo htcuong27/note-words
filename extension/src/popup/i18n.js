@@ -43,6 +43,16 @@ export const POPUP_I18N = {
     stressBadge: (n) => `Trọng âm ${n}`,
     cachedJustNow: 'Vừa cập nhật',
     cachedMinutesAgo: (m) => `Cập nhật ${m} phút trước`,
+    stepSignIn: 'Đăng nhập Google',
+    stepGasUrl: 'Link Apps Script',
+    continueBtn: 'Kết nối & Tiếp tục',
+    accountLabel: 'Tài khoản Google',
+    signInGoogle: 'Đăng nhập bằng Google',
+    signingIn: 'Đang đăng nhập…',
+    signOut: 'Đăng xuất',
+    signInRequiredTitle: 'Đăng nhập bằng Google',
+    signInRequiredDesc:
+      'Đăng nhập tài khoản Google trước, sau đó nhập link Google Apps Script để bắt đầu.',
   },
   en: {
     subtitle: 'Smart vocabulary capture & SRS',
@@ -88,6 +98,16 @@ export const POPUP_I18N = {
     stressBadge: (n) => `Stress ${n}`,
     cachedJustNow: 'Updated just now',
     cachedMinutesAgo: (m) => `Updated ${m}m ago`,
+    stepSignIn: 'Google Sign-In',
+    stepGasUrl: 'Apps Script Link',
+    continueBtn: 'Connect & Continue',
+    accountLabel: 'Google Account',
+    signInGoogle: 'Sign in with Google',
+    signingIn: 'Signing in…',
+    signOut: 'Sign out',
+    signInRequiredTitle: 'Sign in with Google',
+    signInRequiredDesc:
+      'Sign in with your Google account first, then enter your Google Apps Script link to continue.',
   },
 };
 

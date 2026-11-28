@@ -123,6 +123,8 @@ import { createWebBridge } from './webBridge';
         ui.showToast(copy.duplicate(payloadToSend.word), 'warning');
       } else if (response.code === 'MISSING_URL') {
         ui.showToast(copy.missingUrl, 'warning');
+      } else if (response.code === 'UNAUTHORIZED') {
+        ui.showToast(copy.unauthorized, 'warning');
       } else {
         ui.showToast(response.error || copy.saveFailed, 'error');
       }

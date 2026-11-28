@@ -173,6 +173,36 @@ export const I18N = {
       testOk: (tab, count) =>
         `Kết nối thành công! Tab "${tab}" hiện có ${count} từ cần học hôm nay.`,
       testFail: 'Không thể kết nối đến Web App URL.',
+      googleClientIdLabel: 'Google OAuth Client ID (GOOGLE_CLIENT_ID)',
+      googleClientIdHint:
+        'Tạo OAuth Client ID (loại Web application) trên Google Cloud Console và thêm cùng ID này vào Script Properties (ALLOWED_GOOGLE_CLIENT_IDS) của GAS.',
+      googleClientIdPlaceholder: '1234567890-xxxx.apps.googleusercontent.com',
+      accountTitle: 'Tài khoản Google',
+      accountSignedIn: 'Đã đăng nhập',
+      accountSignedOut: 'Chưa đăng nhập',
+      signOutBtn: 'Đăng xuất',
+      signInBeforeTest: 'Vui lòng đăng nhập Google trước khi kiểm tra kết nối.',
+    },
+    auth: {
+      stepSignIn: 'Đăng nhập Google',
+      stepGasUrl: 'Link Apps Script',
+      gateTitle: 'Đăng nhập bằng Google để bắt đầu',
+      gateDesc:
+        'Mỗi tài khoản Google có sổ từ vựng và tiến độ ôn tập SM-2 hoàn toàn độc lập.',
+      setupGasTitle: 'Kết nối Google Apps Script',
+      setupGasDesc:
+        'Nhập đường dẫn Web App Google Apps Script để hoàn tất thiết lập và bắt đầu ôn tập.',
+      missingEnvClientId:
+        'Ứng dụng chưa được cấu hình biến môi trường VITE_GOOGLE_CLIENT_ID khi build.',
+      loadingGoogle: 'Đang tải Google Sign-In…',
+      gisLoadFailed:
+        'Không thể tải Google Identity Services. Kiểm tra kết nối mạng hoặc trình chặn quảng cáo.',
+      verifying: 'Đang xác thực tài khoản…',
+      connectingGas: 'Đang kết nối Google Apps Script…',
+      continueBtn: 'Kết nối & Tiếp tục',
+      signInFailed: 'Đăng nhập Google thất bại. Vui lòng thử lại.',
+      signOut: 'Đăng xuất',
+      signedInAs: (email) => `Đang đăng nhập: ${email}`,
     },
   },
   en: {
@@ -343,6 +373,36 @@ export const I18N = {
       testOk: (tab, count) =>
         `Connected! Sheet "${tab}" currently has ${count} words due today.`,
       testFail: 'Could not connect to the Web App URL.',
+      googleClientIdLabel: 'Google OAuth Client ID (GOOGLE_CLIENT_ID)',
+      googleClientIdHint:
+        'Create a Web application OAuth Client ID in Google Cloud Console and add it to GAS Script Properties (ALLOWED_GOOGLE_CLIENT_IDS).',
+      googleClientIdPlaceholder: '1234567890-xxxx.apps.googleusercontent.com',
+      accountTitle: 'Google Account',
+      accountSignedIn: 'Signed in',
+      accountSignedOut: 'Not signed in',
+      signOutBtn: 'Sign out',
+      signInBeforeTest: 'Please sign in with Google before testing the connection.',
+    },
+    auth: {
+      stepSignIn: 'Google Sign-In',
+      stepGasUrl: 'Apps Script Link',
+      gateTitle: 'Sign in with Google to get started',
+      gateDesc:
+        'Each Google account has its own isolated vocabulary list and SM-2 review schedule.',
+      setupGasTitle: 'Connect Google Apps Script',
+      setupGasDesc:
+        'Enter your Google Apps Script Web App URL to finish setup and continue.',
+      missingEnvClientId:
+        'This build is missing the VITE_GOOGLE_CLIENT_ID environment variable.',
+      loadingGoogle: 'Loading Google Sign-In…',
+      gisLoadFailed:
+        'Could not load Google Identity Services. Check your network or ad blocker.',
+      verifying: 'Verifying Google account…',
+      connectingGas: 'Connecting to Google Apps Script…',
+      continueBtn: 'Connect & Continue',
+      signInFailed: 'Google Sign-In failed. Please try again.',
+      signOut: 'Sign out',
+      signedInAs: (email) => `Signed in as ${email}`,
     },
   },
 };

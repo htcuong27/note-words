@@ -6,11 +6,14 @@ import {
   DEFAULT_SHEET_LANG,
   fetchDueWordsData,
   getTodayDateString,
+  loadAuthState,
   loadCachedDueWords,
   loadSyncSettings,
   normalizeGasUrl,
   openWebAppTab,
   saveSyncSettings,
+  signInGoogleExtension,
+  signOutGoogleExtension,
 } from './storage';
 import PopupHeader from './components/PopupHeader';
 import DueWordsView from './components/DueWordsView';
@@ -20,6 +23,8 @@ export default function Popup() {
   const [view, setView] = useState('words'); // 'words' | 'settings'
   const [uiLang, setUiLang] = useState('vi');
   const [gasUrl, setGasUrl] = useState('');
+  const [authSession, setAuthSession] = useState(null);
+  const [signingIn, setSigningIn] = useState(false);
   const [sheetLang, setSheetLang] = useState(DEFAULT_SHEET_LANG);
 
   const [dueWords, setDueWords] = useState([]);
@@ -98,9 +103,10 @@ export default function Popup() {
     let active = true;
     (async () => {
       try {
-        const [stored, cached] = await Promise.all([
+        const [stored, cached, session] = await Promise.all([
           loadSyncSettings(),
           loadCachedDueWords(),
+          loadAuthState(),
         ]);
         if (!active) return;
 
@@ -112,10 +118,11 @@ export default function Popup() {
 
         setUiLang(savedUiLang);
         setGasUrl(savedGas);
+        setAuthSession(session);
         setSheetLang(savedSheet);
 
-        if (savedGas) {
-          const expectedKey = `${savedGas}::${savedSheet}`;
+        if (savedGas && session?.idToken) {
+          const expectedKey = `${savedGas}::${session.email || ''}::${savedSheet}`;
           const todayStr = getTodayDateString();
           const hasMatchingCache =
             cached && cached.key === expectedKey && cached.date === todayStr;
@@ -176,6 +183,9 @@ export default function Popup() {
           Number(changes.CACHED_DUE_UPDATED_AT?.newValue) || Date.now()
         );
       }
+      if (areaName === 'local' && changes.AUTH_SESSION) {
+        setAuthSession(changes.AUTH_SESSION.newValue || null);
+      }
     };
 
     chrome.storage.onChanged.addListener(handleStorageChange);
@@ -203,6 +213,37 @@ export default function Popup() {
     });
   }, []);
 
+  const handleSignIn = useCallback(async () => {
+    setErrorMsg('');
+    setWordsError('');
+    setSigningIn(true);
+    try {
+      const res = await signInGoogleExtension();
+      if (!res?.ok) {
+        setErrorMsg(res?.error || 'Sign-in failed');
+        setWordsError(res?.error || 'Sign-in failed');
+        return;
+      }
+      setAuthSession(res.session || null);
+      if (gasUrl.trim()) {
+        await fetchDueWords(gasUrl, sheetLang, uiLang, { force: true });
+      }
+    } catch (err) {
+      setErrorMsg(err?.message || 'Sign-in failed');
+    } finally {
+      setSigningIn(false);
+    }
+  }, [fetchDueWords, gasUrl, sheetLang, uiLang]);
+
+  const handleSignOut = useCallback(async () => {
+    await signOutGoogleExtension();
+    setAuthSession(null);
+    setDueWords([]);
+    setLastUpdatedAt(null);
+    setWordsError('');
+    setView('words');
+  }, []);
+
   const handleSaveSettings = async (e) => {
     e.preventDefault();
     setErrorMsg('');
@@ -224,7 +265,9 @@ export default function Popup() {
       });
       setGasUrl(trimmedGas);
       setStatusMsg(t.savedSuccess);
-      await fetchDueWords(trimmedGas, sheetLang, uiLang, { force: true });
+      if (authSession?.idToken) {
+        await fetchDueWords(trimmedGas, sheetLang, uiLang, { force: true });
+      }
       if (saveRedirectTimerRef.current !== null) {
         clearTimeout(saveRedirectTimerRef.current);
       }
@@ -239,6 +282,8 @@ export default function Popup() {
   };
 
   const isConfigured = Boolean(gasUrl.trim());
+  const isAuthenticated = Boolean(authSession?.idToken);
+  const isReady = isAuthenticated && isConfigured;
 
   return (
     <div className="w-[380px] bg-slate-50 text-slate-900">
@@ -246,6 +291,7 @@ export default function Popup() {
         view={view}
         uiLang={uiLang}
         t={t}
+        showSettingsButton={isReady}
         onChangeUiLang={handleChangeUiLang}
         onToggleSettings={() => {
           setErrorMsg('');
@@ -255,10 +301,16 @@ export default function Popup() {
       />
 
       <div className="p-4">
-        {view === 'words' ? (
+        {!isReady || view === 'words' ? (
           <DueWordsView
             loaded={loaded}
             isConfigured={isConfigured}
+            isAuthenticated={isAuthenticated}
+            authSession={authSession}
+            signingIn={signingIn}
+            gasUrl={gasUrl}
+            gasInvalid={gasInvalid}
+            errorMsg={errorMsg}
             dueWords={dueWords}
             loadingWords={loadingWords}
             wordsError={wordsError}
@@ -274,6 +326,14 @@ export default function Popup() {
               fetchDueWords(gasUrl, sheetLang, uiLang, { force: true })
             }
             onOpenSettings={() => setView('settings')}
+            onSignIn={handleSignIn}
+            onSignOut={handleSignOut}
+            onGasUrlChange={(val) => {
+              setGasUrl(val);
+              setErrorMsg('');
+            }}
+            onGasInvalidChange={setGasInvalid}
+            onSubmitGasUrl={handleSaveSettings}
             onToggleReveal={toggleWordReveal}
             onSpeak={handleSpeak}
             onOpenWebApp={openWebAppTab}
@@ -283,6 +343,7 @@ export default function Popup() {
             loaded={loaded}
             isConfigured={isConfigured}
             gasUrl={gasUrl}
+            authSession={authSession}
             gasInvalid={gasInvalid}
             uiLang={uiLang}
             statusMsg={statusMsg}
@@ -295,6 +356,7 @@ export default function Popup() {
             }}
             onGasInvalidChange={setGasInvalid}
             onChangeUiLang={handleChangeUiLang}
+            onSignOut={handleSignOut}
             onSubmit={handleSaveSettings}
           />
         )}

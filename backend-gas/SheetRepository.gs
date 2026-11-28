@@ -70,7 +70,9 @@ function findRowById(sheet, id) {
       const rowIndex = i + 2;
       return {
         rowIndex: rowIndex,
-        values: sheet.getRange(rowIndex, 1, 1, SHEET_HEADERS.length).getValues()[0],
+        values: sheet
+          .getRange(rowIndex, 1, 1, SHEET_HEADERS.length)
+          .getValues()[0],
       };
     }
   }
@@ -95,12 +97,12 @@ function normalizeWordKey(raw) {
 }
 
 /**
- * Find an existing row matching `word` (after trimming & whitespace normalization, case-insensitive).
- * Reads only columns A-B first, then fetches the matching full row.
+ * Find an existing row matching `word` (after trimming & whitespace normalization, case-insensitive)
+ * owned by `userEmail`.
  * Optionally skips `excludeId` when validating inline edits.
  * Returns { rowIndex (1-based), values } or null.
  */
-function findRowByWord(sheet, word, excludeId) {
+function findRowByWord(sheet, word, excludeId, userEmail) {
   const targetKey = normalizeWordKey(word);
   if (!targetKey) {
     return null;
@@ -111,17 +113,22 @@ function findRowByWord(sheet, word, excludeId) {
     return null;
   }
 
-  const keyColumns = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
-  for (let i = 0; i < keyColumns.length; i++) {
-    const rowId = String(keyColumns[i][0] || "").trim();
+  const allRows = sheet
+    .getRange(2, 1, lastRow - 1, SHEET_HEADERS.length)
+    .getValues();
+  for (let i = 0; i < allRows.length; i++) {
+    const row = allRows[i];
+    const rowId = String(row[0] || "").trim();
     if (excludeId && rowId === excludeId) {
       continue;
     }
-    if (normalizeWordKey(keyColumns[i][1]) === targetKey) {
-      const rowIndex = i + 2;
+    if (userEmail && !isRowOwnedByUser(row[12], userEmail)) {
+      continue;
+    }
+    if (normalizeWordKey(row[1]) === targetKey) {
       return {
-        rowIndex: rowIndex,
-        values: sheet.getRange(rowIndex, 1, 1, SHEET_HEADERS.length).getValues()[0],
+        rowIndex: i + 2,
+        values: row,
       };
     }
   }
@@ -145,6 +152,9 @@ function rowToObject(row) {
     nextReviewDate: formatDateOnly(row[9]),
     lastReviewedAt: formatIsoOrString(row[10]),
     phonetic: String(row[11] || ""),
+    ownerEmail: String(row[12] || "")
+      .trim()
+      .toLowerCase(),
   };
 }
 
@@ -162,6 +172,9 @@ function objectToRow(obj) {
     obj.nextReviewDate,
     obj.lastReviewedAt,
     obj.phonetic || "",
+    String(obj.ownerEmail || "")
+      .trim()
+      .toLowerCase(),
   ];
 }
 

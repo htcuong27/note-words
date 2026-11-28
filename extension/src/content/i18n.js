@@ -9,6 +9,8 @@ export const CONTENT_COPY = {
     saved: (w, m) => `Đã lưu "${w}"${m}`,
     missingUrl:
       'Chưa cấu hình GAS_WEB_APP_URL. Hãy mở cài đặt trong popup NoteWords để nhập link.',
+    unauthorized:
+      'Chưa đăng nhập Google hoặc phiên đã hết hạn. Hãy mở popup NoteWords để đăng nhập.',
     saveFailed: 'Không thể lưu từ. Vui lòng thử lại.',
     sendErr: (msg) => `Lỗi gửi dữ liệu: ${msg}`,
   },
@@ -22,6 +24,8 @@ export const CONTENT_COPY = {
     saved: (w, m) => `Saved "${w}"${m}`,
     missingUrl:
       'GAS_WEB_APP_URL is not set. Open NoteWords popup settings to add your link.',
+    unauthorized:
+      'Not signed in to Google or session expired. Open the NoteWords popup to sign in.',
     saveFailed: 'Failed to save word. Please try again.',
     sendErr: (msg) => `Failed to send data: ${msg}`,
   },

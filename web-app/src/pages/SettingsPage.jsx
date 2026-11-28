@@ -4,18 +4,22 @@ import {
   CheckCircle2,
   Globe,
   Loader2,
+  LogOut,
   PlugZap,
   Save,
+  UserCheck,
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES, getWords } from '../utils/api';
 import { UI_LANGUAGES, getTranslations } from '../utils/i18n';
 
 export default function SettingsPage({
   apiUrl,
+  authSession = null,
   currentLang,
   uiLang = 'vi',
   onChangeUiLang,
   onSaveSettings,
+  onSignOut,
 }) {
   const [urlInput, setUrlInput] = useState(apiUrl || '');
   const [langInput, setLangInput] = useState(currentLang || 'English');
@@ -50,7 +54,11 @@ export default function SettingsPage({
       return;
     }
 
-    onSaveSettings({ url: trimmedUrl, lang: langInput, uiLanguage: uiLang });
+    onSaveSettings({
+      url: trimmedUrl,
+      lang: langInput,
+      uiLanguage: uiLang,
+    });
     setSavedNotice(true);
     if (savedNoticeTimerRef.current !== null) {
       clearTimeout(savedNoticeTimerRef.current);
@@ -67,6 +75,13 @@ export default function SettingsPage({
       setTestResult({
         ok: false,
         message: t.missingUrlBeforeTest,
+      });
+      return;
+    }
+    if (!authSession?.idToken) {
+      setTestResult({
+        ok: false,
+        message: t.signInBeforeTest,
       });
       return;
     }
@@ -264,6 +279,60 @@ export default function SettingsPage({
           </div>
         )}
       </form>
+
+      {/* Google Account Status Card */}
+      {authSession?.email && (
+        <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <UserCheck className="h-4 w-4 text-blue-600" aria-hidden="true" />
+              <h2 className="text-sm font-semibold text-slate-800">
+                {t.accountTitle}
+              </h2>
+            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-semibold text-blue-800">
+              <span className="h-1.5 w-1.5 rounded-full bg-blue-600" />
+              {t.accountSignedIn}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3">
+            <div className="flex items-center gap-3">
+              {authSession.picture ? (
+                <img
+                  src={authSession.picture}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="h-9 w-9 rounded-full object-cover"
+                />
+              ) : (
+                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-blue-600 text-sm font-bold text-white uppercase">
+                  {authSession.email.charAt(0)}
+                </span>
+              )}
+              <div className="min-w-0">
+                {authSession.name && (
+                  <p className="truncate text-sm font-semibold text-slate-900">
+                    {authSession.name}
+                  </p>
+                )}
+                <p className="truncate text-xs text-slate-500">
+                  {authSession.email}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-50"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t.signOutBtn}</span>
+            </button>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

@@ -34,6 +34,7 @@ export default function ReviewPage({
   apiUrl,
   currentLang,
   uiLang = 'vi',
+  userEmail = '',
   onOpenSettings,
 }) {
   const [dueOnly, setDueOnly] = useState(true);
@@ -68,11 +69,12 @@ export default function ReviewPage({
       notifyExtensionReviewUpdated({
         gasUrl: apiUrl,
         sheetLang: currentLang,
+        userEmail,
         dueWords,
         forceRefresh: forceRefresh || dueWords === null,
       });
     },
-    [apiUrl, currentLang]
+    [apiUrl, currentLang, userEmail]
   );
 
   const loadCards = useCallback(

@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   Globe,
+  LogOut,
   Save,
 } from 'lucide-react';
 
@@ -10,6 +11,7 @@ export default function SettingsView({
   loaded,
   isConfigured,
   gasUrl,
+  authSession,
   gasInvalid,
   uiLang,
   statusMsg,
@@ -19,6 +21,7 @@ export default function SettingsView({
   onGasUrlChange,
   onGasInvalidChange,
   onChangeUiLang,
+  onSignOut,
   onSubmit,
 }) {
   return (
@@ -156,6 +159,49 @@ export default function SettingsView({
           </div>
         )}
       </form>
+
+      {/* Google Account Card */}
+      {authSession?.email && (
+        <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+          <div className="text-xs font-bold uppercase tracking-wider text-blue-700">
+            {t.accountLabel}
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              {authSession.picture ? (
+                <img
+                  src={authSession.picture}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="h-7 w-7 shrink-0 rounded-full object-cover"
+                />
+              ) : (
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white uppercase">
+                  {authSession.email.charAt(0)}
+                </span>
+              )}
+              <div className="min-w-0">
+                {authSession.name && (
+                  <p className="truncate text-xs font-semibold text-slate-900">
+                    {authSession.name}
+                  </p>
+                )}
+                <p className="truncate text-[11px] text-slate-500">
+                  {authSession.email}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+            >
+              <LogOut className="h-3 w-3" aria-hidden="true" />
+              <span>{t.signOut}</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

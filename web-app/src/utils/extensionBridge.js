@@ -49,6 +49,7 @@ export function requestExtensionUiLang() {
 export function notifyExtensionReviewUpdated({
   gasUrl,
   sheetLang,
+  userEmail = '',
   dueWords = null,
   forceRefresh = false,
 } = {}) {
@@ -56,6 +57,7 @@ export function notifyExtensionReviewUpdated({
     payload: {
       gasUrl: String(gasUrl || '').trim(),
       sheetLang: String(sheetLang || '').trim(),
+      userEmail: String(userEmail || '').trim().toLowerCase(),
       dueWords: Array.isArray(dueWords) ? dueWords : null,
       forceRefresh: Boolean(forceRefresh),
     },

@@ -6,6 +6,11 @@
  */
 
 import { isWordDue } from './sm2';
+import {
+  clearAuthSession,
+  getAuthSession,
+  getValidIdToken,
+} from './auth';
 
 export const STORAGE_KEYS = {
   GAS_URL: 'GAS_WEB_APP_URL',
@@ -56,8 +61,11 @@ function normalizeApiUrl(url) {
   }
 }
 
-function buildCacheKey(baseUrl, lang) {
-  return `${normalizeApiUrl(baseUrl)}::${lang}`;
+function buildCacheKey(baseUrl, lang, userEmail = '') {
+  const normalizedEmail = String(userEmail || getAuthSession()?.email || '')
+    .trim()
+    .toLowerCase();
+  return `${normalizeApiUrl(baseUrl)}::${normalizedEmail}::${lang}`;
 }
 
 function readAllWordsCache() {
@@ -272,32 +280,64 @@ async function parseGasResponse(response) {
   }
 
   if (json && json.success === false) {
-    throw new Error(
+    if (json.code === 'UNAUTHORIZED') {
+      clearWordsCache();
+      clearAuthSession();
+    }
+    const err = new Error(
       json.error ||
         (isEn
           ? 'Google Apps Script request failed.'
           : 'Yêu cầu tới Google Apps Script thất bại.')
     );
+    if (json.code) {
+      err.code = json.code;
+    }
+    throw err;
   }
 
   return json;
 }
 
-async function postGas(payload, overrideUrl) {
+async function postGas(payload, overrideUrl, overrideIdToken) {
   const baseUrl = requireApiUrl(overrideUrl);
+  const idToken =
+    overrideIdToken !== undefined ? String(overrideIdToken || '').trim() : getValidIdToken();
+  if (!idToken) {
+    const isEn = getUiLang() === 'en';
+    const err = new Error(
+      isEn
+        ? 'Please sign in with Google to access your vocabulary.'
+        : 'Vui lòng đăng nhập bằng Google để truy cập sổ từ vựng.'
+    );
+    err.code = 'UNAUTHORIZED';
+    throw err;
+  }
+
   const response = await fetch(baseUrl, {
     method: 'POST',
     headers: {
       'Content-Type': 'text/plain;charset=utf-8',
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      idToken,
+    }),
   });
   return parseGasResponse(response);
 }
 
 /**
+ * Verify Google ID token with the GAS backend and return the authorized user profile.
+ */
+export async function verifyAuthSession({ url, idToken } = {}) {
+  const json = await postGas({ action: 'AUTH_ME' }, url, idToken);
+  return json.user || null;
+}
+
+/**
  * Fetch words from Google Sheets with localStorage TTL cache & in-flight deduplication.
- * Always fetches and caches the full word list so switching modes/reloading avoids redundant calls.
+ * Uses authenticated POST (`GET_WORDS`) so Google ID tokens are never placed in URL query strings.
  * @param {{ lang?: string, dueOnly?: boolean, url?: string, forceRefresh?: boolean }} options
  */
 export async function getWords({
@@ -318,17 +358,14 @@ export async function getWords({
 
   let fetchPromise = inflightRequests.get(cacheKey);
   if (!fetchPromise) {
-    const query = new URLSearchParams({
-      action: 'getWords',
-      lang,
-      dueOnly: 'false',
-    });
-
-    const separator = baseUrl.includes('?') ? '&' : '?';
-    fetchPromise = fetch(`${baseUrl}${separator}${query.toString()}`, {
-      method: 'GET',
-    })
-      .then((response) => parseGasResponse(response))
+    fetchPromise = postGas(
+      {
+        action: 'GET_WORDS',
+        lang,
+        dueOnly: false,
+      },
+      baseUrl
+    )
       .then((json) => {
         const words = Array.isArray(json.data) ? json.data : [];
         writeWordsCache(cacheKey, words);

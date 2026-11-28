@@ -4,6 +4,7 @@ export default function PopupHeader({
   view,
   uiLang,
   t,
+  showSettingsButton = true,
   onChangeUiLang,
   onToggleSettings,
 }) {
@@ -56,21 +57,23 @@ export default function PopupHeader({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onToggleSettings}
-            aria-label={
-              view === 'settings' ? t.backToWords : t.openSettingsAria
-            }
-            title={view === 'settings' ? t.backToWords : t.openSettingsAria}
-            className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-white ${
-              view === 'settings'
-                ? 'bg-white text-blue-700 shadow-2xs'
-                : 'bg-blue-800/50 text-blue-50 ring-1 ring-white/15 hover:bg-blue-800/80'
-            }`}
-          >
-            <Settings className="h-4 w-4" aria-hidden="true" />
-          </button>
+          {showSettingsButton && (
+            <button
+              type="button"
+              onClick={onToggleSettings}
+              aria-label={
+                view === 'settings' ? t.backToWords : t.openSettingsAria
+              }
+              title={view === 'settings' ? t.backToWords : t.openSettingsAria}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-white ${
+                view === 'settings'
+                  ? 'bg-white text-blue-700 shadow-2xs'
+                  : 'bg-blue-800/50 text-blue-50 ring-1 ring-white/15 hover:bg-blue-800/80'
+              }`}
+            >
+              <Settings className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
     </header>

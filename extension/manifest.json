@@ -5,11 +5,13 @@
   "description": "Quét chọn từ tiếng Anh trên web và lưu kèm ngữ cảnh vào Google Sheets để ôn tập SRS.",
   "permissions": [
     "storage",
-    "alarms"
+    "alarms",
+    "identity"
   ],
   "host_permissions": [
     "https://script.google.com/*",
     "https://script.googleusercontent.com/*",
+    "https://accounts.google.com/*",
     "https://api.datamuse.com/*",
     "https://translate.google.com/*"
   ],

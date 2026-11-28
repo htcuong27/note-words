@@ -6,6 +6,12 @@
  * - Stores no state in global variables (MV3 service worker safe); persists cache in chrome.storage.
  */
 
+import {
+  clearStoredAuthSession,
+  getStoredAuthSession,
+  signInWithGoogle,
+} from './auth';
+
 const DEFAULT_SHEET_LANG = 'English';
 const ALARM_NAME = 'notewords-refresh-due-badge';
 const BADGE_BG_COLOR = '#2563eb';
@@ -39,8 +45,9 @@ function getTodayDateString() {
   return `${year}-${month}-${day}`;
 }
 
-function buildCacheKey(gasUrl, sheetLang) {
-  return `${gasUrl}::${sheetLang}`;
+function buildCacheKey(gasUrl, sheetLang, userEmail = '') {
+  const email = String(userEmail || '').trim().toLowerCase();
+  return `${gasUrl}::${email}::${sheetLang}`;
 }
 
 function normalizeGasUrl(rawUrl) {
@@ -70,7 +77,9 @@ async function fetchAndSyncDueWords({ force = false } = {}) {
     const stored = await chrome.storage.sync.get([
       'GAS_WEB_APP_URL',
       'NOTE_WORD_LANG',
+      'UI_LANG',
     ]);
+    const uiLang = stored.UI_LANG === 'en' ? 'en' : 'vi';
     const gasUrl = normalizeGasUrl(stored.GAS_WEB_APP_URL);
     const sheetLang =
       String(stored.NOTE_WORD_LANG || DEFAULT_SHEET_LANG).trim() ||
@@ -82,7 +91,23 @@ async function fetchAndSyncDueWords({ force = false } = {}) {
       return { ok: false, code: 'MISSING_URL', words: [] };
     }
 
-    const cacheKey = buildCacheKey(gasUrl, sheetLang);
+    const authSession = await getStoredAuthSession();
+    if (!authSession?.idToken) {
+      await chrome.storage.local.remove(CACHE_STORAGE_KEYS);
+      await applyBadgeCount(0);
+      return {
+        ok: false,
+        code: 'UNAUTHORIZED',
+        error:
+          uiLang === 'en'
+            ? 'Please sign in with Google to sync due words.'
+            : 'Vui lòng đăng nhập Google để đồng bộ từ cần học.',
+        words: [],
+      };
+    }
+
+    const userEmail = authSession.email || '';
+    const cacheKey = buildCacheKey(gasUrl, sheetLang, userEmail);
     const todayStr = getTodayDateString();
 
     if (!force) {
@@ -110,16 +135,19 @@ async function fetchAndSyncDueWords({ force = false } = {}) {
     }
 
     inflightDueSync = (async () => {
-      const query = new URLSearchParams({
-        action: 'getWords',
-        lang: sheetLang,
-        dueOnly: 'true',
-      });
-      const separator = gasUrl.includes('?') ? '&' : '?';
-      const response = await fetch(`${gasUrl}${separator}${query.toString()}`, {
-        method: 'GET',
+      const response = await fetch(gasUrl, {
+        method: 'POST',
         redirect: 'follow',
         credentials: 'omit',
+        headers: {
+          'Content-Type': 'text/plain;charset=utf-8',
+        },
+        body: JSON.stringify({
+          action: 'GET_WORDS',
+          lang: sheetLang,
+          dueOnly: true,
+          idToken: authSession.idToken,
+        }),
       });
 
       if (!response.ok) {
@@ -132,8 +160,14 @@ async function fetchAndSyncDueWords({ force = false } = {}) {
 
       const json = await response.json();
       if (!json || json.success === false) {
+        if (json?.code === 'UNAUTHORIZED') {
+          await clearStoredAuthSession();
+          await chrome.storage.local.remove(CACHE_STORAGE_KEYS);
+          await applyBadgeCount(0);
+        }
         return {
           ok: false,
+          code: json?.code,
           error: json?.error || 'GAS request failed',
           words: [],
         };
@@ -186,6 +220,18 @@ async function handleSaveWord(payload) {
     };
   }
 
+  const authSession = await getStoredAuthSession();
+  if (!authSession?.idToken) {
+    return {
+      ok: false,
+      code: 'UNAUTHORIZED',
+      error:
+        uiLang === 'en'
+          ? 'Please sign in with Google in the NoteWords popup first.'
+          : 'Vui lòng mở popup NoteWords và đăng nhập Google trước khi lưu từ.',
+    };
+  }
+
   const word = cleanWordText(payload?.word);
   if (!word) {
     return {
@@ -201,8 +247,9 @@ async function handleSaveWord(payload) {
     String(payload?.lang || stored.NOTE_WORD_LANG || DEFAULT_SHEET_LANG).trim() ||
     DEFAULT_SHEET_LANG;
 
+  const userEmail = authSession.email || '';
   const wordKey = normalizeWordKey(word);
-  const saveLockKey = `${buildCacheKey(gasUrl, lang)}::${wordKey}`;
+  const saveLockKey = `${buildCacheKey(gasUrl, lang, userEmail)}::${wordKey}`;
   if (inflightWordSaves.has(saveLockKey)) {
     return await inflightWordSaves.get(saveLockKey);
   }
@@ -221,6 +268,7 @@ async function handleSaveWord(payload) {
         word,
         context: String(payload?.context || '').trim(),
         sourceUrl: String(payload?.sourceUrl || '').trim(),
+        idToken: authSession.idToken,
       }),
     });
 
@@ -248,8 +296,14 @@ async function handleSaveWord(payload) {
     }
 
     if (json && json.success === false) {
+      if (json.code === 'UNAUTHORIZED') {
+        await clearStoredAuthSession();
+        await chrome.storage.local.remove(CACHE_STORAGE_KEYS);
+        await applyBadgeCount(0);
+      }
       return {
         ok: false,
+        code: json.code,
         duplicate: Boolean(json.duplicate),
         error:
           json.error ||
@@ -259,10 +313,10 @@ async function handleSaveWord(payload) {
       };
     }
 
-    // Update due words cache directly when possible to avoid an extra GAS GET call
+    // Update due words cache directly when possible to avoid an extra GAS call
     const savedItem = json ? json.data : null;
     if (!json?.duplicate && savedItem) {
-      const cacheKey = buildCacheKey(gasUrl, lang);
+      const cacheKey = buildCacheKey(gasUrl, lang, userEmail);
       const todayStr = getTodayDateString();
       const cached = await chrome.storage.local.get(CACHE_STORAGE_KEYS);
 
@@ -320,21 +374,28 @@ async function handleSyncDueWordsFromWeb(payload) {
       return { ok: false, code: 'MISSING_URL' };
     }
 
+    const authSession = await getStoredAuthSession();
+    if (!authSession?.email) {
+      return { ok: true, skipped: true };
+    }
+
     const webGasUrl = normalizeGasUrl(payload?.gasUrl);
     const webSheetLang =
       String(payload?.sheetLang || DEFAULT_SHEET_LANG).trim() ||
       DEFAULT_SHEET_LANG;
+    const webEmail = String(payload?.userEmail || '').trim().toLowerCase();
 
     const matchesConfig =
       (!webGasUrl || webGasUrl === extGasUrl) &&
-      webSheetLang === extSheetLang;
+      webSheetLang === extSheetLang &&
+      Boolean(webEmail && webEmail === authSession.email);
 
     if (!matchesConfig) {
       return { ok: true, skipped: true };
     }
 
     if (Array.isArray(payload?.dueWords)) {
-      const cacheKey = buildCacheKey(extGasUrl, extSheetLang);
+      const cacheKey = buildCacheKey(extGasUrl, extSheetLang, authSession.email);
       const todayStr = getTodayDateString();
       const updatedAt = Date.now();
       await chrome.storage.local.set({
@@ -424,6 +485,37 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     (async () => {
       const result = await handleSyncDueWordsFromWeb(message.payload || {});
       sendResponse(result);
+    })();
+    return true;
+  }
+
+  if (message.type === 'AUTH_SIGN_IN') {
+    (async () => {
+      const result = await signInWithGoogle({
+        interactive: true,
+      });
+      if (result.ok) {
+        await fetchAndSyncDueWords({ force: true });
+      }
+      sendResponse(result);
+    })();
+    return true;
+  }
+
+  if (message.type === 'AUTH_SIGN_OUT') {
+    (async () => {
+      await clearStoredAuthSession();
+      await chrome.storage.local.remove(CACHE_STORAGE_KEYS);
+      await applyBadgeCount(0);
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (message.type === 'AUTH_GET_STATE') {
+    (async () => {
+      const session = await getStoredAuthSession();
+      sendResponse({ ok: true, session });
     })();
     return true;
   }

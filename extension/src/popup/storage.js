@@ -61,6 +61,37 @@ export async function saveSyncSettings(values) {
   }
 }
 
+export async function loadAuthState() {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'AUTH_GET_STATE' });
+      return res?.session || null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function signInGoogleExtension() {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    return await chrome.runtime.sendMessage({
+      type: 'AUTH_SIGN_IN',
+    });
+  }
+  return {
+    ok: false,
+    error: 'Google Sign-In requires running inside the Chrome Extension.',
+  };
+}
+
+export async function signOutGoogleExtension() {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    return await chrome.runtime.sendMessage({ type: 'AUTH_SIGN_OUT' });
+  }
+  return { ok: true };
+}
+
 export async function loadCachedDueWords() {
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
     const data = await chrome.storage.local.get([
@@ -140,7 +171,11 @@ export async function fetchDueWordsData({
       if (response?.error === 'HTTP 404') {
         throw new Error(copy.fetch404Hint);
       }
-      throw new Error(response?.error || 'Network error');
+      const err = new Error(response?.error || 'Network error');
+      if (response?.code) {
+        err.code = response.code;
+      }
+      throw err;
     }
     return {
       words: Array.isArray(response.words) ? response.words : [],

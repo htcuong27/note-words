@@ -1,14 +1,15 @@
 /**
  * Action Handlers for NoteWords GAS Web App
  *
- * Handles GET (`getWords`) and POST (`ADD_WORD`, `UPDATE_REVIEW`, `EDIT_WORD`, `DELETE_WORD`)
- * operations against the target language Google Sheet tab.
+ * Handles POST (`GET_WORDS`, `ADD_WORD`, `UPDATE_REVIEW`, `EDIT_WORD`, `DELETE_WORD`)
+ * operations against the target language Google Sheet tab, isolated per authenticated `userEmail`.
  */
 
 /**
- * Fetch all words from the target language sheet, optionally filtered by dueOnly.
+ * Fetch all words belonging to `userEmail` from the target language sheet,
+ * optionally filtered by dueOnly.
  */
-function handleGetWords(lang, dueOnly) {
+function handleGetWords(lang, dueOnly, userEmail) {
   const sheet = getOrCreateSheet(lang);
   const lastRow = sheet.getLastRow();
   if (lastRow <= 1) {
@@ -28,6 +29,10 @@ function handleGetWords(lang, dueOnly) {
     }
 
     const item = rowToObject(row);
+    if (!isRowOwnedByUser(item.ownerEmail, userEmail)) {
+      continue;
+    }
+
     if (dueOnly) {
       if (!item.nextReviewDate || item.nextReviewDate <= todayStr) {
         words.push(item);
@@ -42,19 +47,20 @@ function handleGetWords(lang, dueOnly) {
 
 /**
  * Add a new vocabulary word with auto EN->VI translation (if meaning is empty)
- * and default SM-2 values. Skips inserting if an identical word (after trim) already exists.
+ * and default SM-2 values. Skips inserting if an identical word (after trim) already exists
+ * for the same user.
  *
  * External API calls (`translateWord`, `fetchPhonetic`) run outside ScriptLock to avoid
  * blocking concurrent requests; duplicate check + row insert run atomically under ScriptLock.
  */
-function handleAddWord(lang, payload) {
+function handleAddWord(lang, payload, userEmail) {
   const word = cleanWordText(payload.word);
   if (!word) {
-    throw new Error('Field "word" is required.');
+    throw createAuthError("BAD_REQUEST", 'Field "word" is required.');
   }
 
   // Fast read-only pre-check to skip external translate/IPA calls on obvious duplicates
-  const existingPre = findRowByWord(getOrCreateSheet(lang), word);
+  const existingPre = findRowByWord(getOrCreateSheet(lang), word, null, userEmail);
   if (existingPre) {
     return {
       duplicate: true,
@@ -83,7 +89,7 @@ function handleAddWord(lang, payload) {
 
   return withScriptLock(function () {
     const sheet = getOrCreateSheet(lang);
-    const existing = findRowByWord(sheet, word);
+    const existing = findRowByWord(sheet, word, null, userEmail);
     if (existing) {
       return {
         duplicate: true,
@@ -109,6 +115,7 @@ function handleAddWord(lang, payload) {
         : todayStr,
       lastReviewedAt: "",
       phonetic: phonetic,
+      ownerEmail: String(userEmail || "").trim().toLowerCase(),
     };
 
     const nextRow = sheet.getLastRow() + 1;
@@ -130,19 +137,23 @@ function handleAddWord(lang, payload) {
  * Accepts either explicit SM-2 values (repetition, interval, easeFactor, nextReviewDate)
  * or a SM-2 quality score (0..5) to calculate them server-side.
  */
-function handleUpdateReview(lang, payload) {
+function handleUpdateReview(lang, payload, userEmail) {
   const id = String(payload.id || "").trim();
   if (!id) {
-    throw new Error('Field "id" is required.');
+    throw createAuthError("BAD_REQUEST", 'Field "id" is required.');
   }
 
   const sheet = getOrCreateSheet(lang);
   const match = findRowById(sheet, id);
   if (!match) {
-    throw new Error("Word not found with id: " + id);
+    throw createAuthError("NOT_FOUND", "Word not found with id: " + id);
   }
 
   const current = rowToObject(match.values);
+  if (!isRowOwnedByUser(current.ownerEmail, userEmail)) {
+    throw createAuthError("FORBIDDEN", "You do not have permission to review this word.");
+  }
+
   let repetition = current.repetition;
   let interval = current.interval;
   let easeFactor = current.easeFactor;
@@ -166,7 +177,8 @@ function handleUpdateReview(lang, payload) {
     easeFactor = computed.easeFactor;
     nextReviewDate = computed.nextReviewDate;
   } else {
-    throw new Error(
+    throw createAuthError(
+      "BAD_REQUEST",
       "Provide either (repetition, interval, easeFactor, nextReviewDate) or (quality: 0-5).",
     );
   }
@@ -174,6 +186,7 @@ function handleUpdateReview(lang, payload) {
   const lastReviewedAt = payload.lastReviewedAt
     ? String(payload.lastReviewedAt)
     : new Date().toISOString();
+  const normalizedOwner = current.ownerEmail || String(userEmail || "").trim().toLowerCase();
 
   const updated = {
     id: current.id,
@@ -188,6 +201,7 @@ function handleUpdateReview(lang, payload) {
     nextReviewDate: nextReviewDate,
     lastReviewedAt: lastReviewedAt,
     phonetic: current.phonetic,
+    ownerEmail: normalizedOwner,
   };
 
   // Format date columns (J:K) BEFORE writing and update only SM-2 columns (G:K)
@@ -204,38 +218,47 @@ function handleUpdateReview(lang, payload) {
       ],
     ]);
 
+  // Backfill legacy row ownerEmail if it was empty
+  if (!current.ownerEmail && normalizedOwner) {
+    sheet.getRange(match.rowIndex, 13).setValue(normalizedOwner);
+  }
+
   return updated;
 }
 
 /**
  * Edit word content fields (word, meaning, context, sourceUrl, phonetic) without resetting SM-2 progress.
  */
-function handleEditWord(lang, payload) {
+function handleEditWord(lang, payload, userEmail) {
   const id = String(payload.id || "").trim();
   if (!id) {
-    throw new Error('Field "id" is required.');
+    throw createAuthError("BAD_REQUEST", 'Field "id" is required.');
   }
 
   const sheet = getOrCreateSheet(lang);
   const match = findRowById(sheet, id);
   if (!match) {
-    throw new Error("Word not found with id: " + id);
+    throw createAuthError("NOT_FOUND", "Word not found with id: " + id);
   }
 
   const current = rowToObject(match.values);
+  if (!isRowOwnedByUser(current.ownerEmail, userEmail)) {
+    throw createAuthError("FORBIDDEN", "You do not have permission to edit this word.");
+  }
+
   const updatedWord =
     payload.word !== undefined
       ? cleanWordText(payload.word)
       : cleanWordText(current.word);
   if (!updatedWord) {
-    throw new Error('Field "word" cannot be empty.');
+    throw createAuthError("BAD_REQUEST", 'Field "word" cannot be empty.');
   }
 
-  // Only scan column B for duplicates if the canonical word text actually changed
+  // Only scan for duplicates within the same user's rows if the canonical word text actually changed
   if (normalizeWordKey(updatedWord) !== normalizeWordKey(current.word)) {
-    const duplicateMatch = findRowByWord(sheet, updatedWord, id);
+    const duplicateMatch = findRowByWord(sheet, updatedWord, id, userEmail);
     if (duplicateMatch) {
-      throw new Error('Word "' + updatedWord + '" already exists.');
+      throw createAuthError("CONFLICT", 'Word "' + updatedWord + '" already exists.');
     }
   }
 
@@ -247,6 +270,8 @@ function handleEditWord(lang, payload) {
   if (payload.autoTranslate === true && !updatedMeaning) {
     updatedMeaning = translateWord(updatedWord, lang);
   }
+
+  const normalizedOwner = current.ownerEmail || String(userEmail || "").trim().toLowerCase();
 
   const updated = {
     id: current.id,
@@ -270,6 +295,7 @@ function handleEditWord(lang, payload) {
       payload.phonetic !== undefined
         ? String(payload.phonetic).trim()
         : current.phonetic,
+    ownerEmail: normalizedOwner,
   };
 
   // Write only editable content columns (B:E and L if changed), leaving date & SM-2 columns untouched
@@ -281,22 +307,30 @@ function handleEditWord(lang, payload) {
   if (updated.phonetic !== current.phonetic) {
     sheet.getRange(match.rowIndex, 12).setValue(updated.phonetic);
   }
+  if (!current.ownerEmail && normalizedOwner) {
+    sheet.getRange(match.rowIndex, 13).setValue(normalizedOwner);
+  }
   return updated;
 }
 
 /**
- * Delete a word row by id.
+ * Delete a word row by id (only if owned by `userEmail`).
  */
-function handleDeleteWord(lang, payload) {
+function handleDeleteWord(lang, payload, userEmail) {
   const id = String(payload.id || "").trim();
   if (!id) {
-    throw new Error('Field "id" is required.');
+    throw createAuthError("BAD_REQUEST", 'Field "id" is required.');
   }
 
   const sheet = getOrCreateSheet(lang);
   const match = findRowById(sheet, id);
   if (!match) {
-    throw new Error("Word not found with id: " + id);
+    throw createAuthError("NOT_FOUND", "Word not found with id: " + id);
+  }
+
+  const current = rowToObject(match.values);
+  if (!isRowOwnedByUser(current.ownerEmail, userEmail)) {
+    throw createAuthError("FORBIDDEN", "You do not have permission to delete this word.");
   }
 
   sheet.deleteRow(match.rowIndex);
