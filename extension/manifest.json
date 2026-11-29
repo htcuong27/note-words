@@ -9,6 +9,7 @@
     "identity"
   ],
   "host_permissions": [
+    "https://note-word.pages.dev/*",
     "https://script.google.com/*",
     "https://script.googleusercontent.com/*",
     "https://accounts.google.com/*",

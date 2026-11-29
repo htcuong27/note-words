@@ -106,6 +106,7 @@ function doPost(e) {
     const action = payload.action;
 
     if (action === "AUTH_ME") {
+      const session = createSessionToken(user);
       return jsonResponse({
         success: true,
         action: action,
@@ -115,6 +116,8 @@ function doPost(e) {
           picture: user.picture,
           isAdmin: user.isAdmin,
         },
+        sessionToken: session.token,
+        sessionExp: session.exp,
       });
     }
 

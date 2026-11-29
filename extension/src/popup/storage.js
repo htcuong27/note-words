@@ -92,6 +92,24 @@ export async function signOutGoogleExtension() {
   return { ok: true };
 }
 
+export async function saveUserProfileCloud({
+  gasUrl,
+  defaultLang = DEFAULT_SHEET_LANG,
+  uiLang = 'vi',
+}) {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    try {
+      return await chrome.runtime.sendMessage({
+        type: 'SAVE_USER_PROFILE',
+        payload: { gasUrl, defaultLang, uiLang },
+      });
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: false };
+}
+
 export async function loadCachedDueWords() {
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
     const data = await chrome.storage.local.get([

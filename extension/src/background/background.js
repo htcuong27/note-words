@@ -8,7 +8,11 @@
 
 import {
   clearStoredAuthSession,
+  ensureFreshAuthSession,
   getStoredAuthSession,
+  hasAuthToken,
+  saveCloudProfile,
+  setGasUrlForEmail,
   signInWithGoogle,
 } from './auth';
 
@@ -72,6 +76,13 @@ async function applyBadgeCount(count) {
   await chrome.action.setBadgeText({ text });
 }
 
+function buildAuthPayload(authSession) {
+  if (authSession?.sessionToken) {
+    return { sessionToken: authSession.sessionToken };
+  }
+  return { idToken: authSession?.idToken || '' };
+}
+
 async function fetchAndSyncDueWords({ force = false } = {}) {
   try {
     const stored = await chrome.storage.sync.get([
@@ -91,8 +102,8 @@ async function fetchAndSyncDueWords({ force = false } = {}) {
       return { ok: false, code: 'MISSING_URL', words: [] };
     }
 
-    const authSession = await getStoredAuthSession();
-    if (!authSession?.idToken) {
+    const authSession = await ensureFreshAuthSession(gasUrl);
+    if (!hasAuthToken(authSession)) {
       await chrome.storage.local.remove(CACHE_STORAGE_KEYS);
       await applyBadgeCount(0);
       return {
@@ -146,7 +157,7 @@ async function fetchAndSyncDueWords({ force = false } = {}) {
           action: 'GET_WORDS',
           lang: sheetLang,
           dueOnly: true,
-          idToken: authSession.idToken,
+          ...buildAuthPayload(authSession),
         }),
       });
 
@@ -220,8 +231,8 @@ async function handleSaveWord(payload) {
     };
   }
 
-  const authSession = await getStoredAuthSession();
-  if (!authSession?.idToken) {
+  const authSession = await ensureFreshAuthSession(gasUrl);
+  if (!hasAuthToken(authSession)) {
     return {
       ok: false,
       code: 'UNAUTHORIZED',
@@ -268,7 +279,7 @@ async function handleSaveWord(payload) {
         word,
         context: String(payload?.context || '').trim(),
         sourceUrl: String(payload?.sourceUrl || '').trim(),
-        idToken: authSession.idToken,
+        ...buildAuthPayload(authSession),
       }),
     });
 
@@ -505,6 +516,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === 'AUTH_SIGN_OUT') {
     (async () => {
       await clearStoredAuthSession();
+      await chrome.storage.sync.set({ GAS_WEB_APP_URL: '' });
       await chrome.storage.local.remove(CACHE_STORAGE_KEYS);
       await applyBadgeCount(0);
       sendResponse({ ok: true });
@@ -512,9 +524,27 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === 'SAVE_USER_PROFILE') {
+    (async () => {
+      const payload = message.payload || {};
+      const session = await getStoredAuthSession();
+      const email = session?.email || '';
+      const savedUrl = await setGasUrlForEmail(email, payload.gasUrl);
+      const cloudRes = await saveCloudProfile({
+        gasUrl: savedUrl,
+        defaultLang: payload.defaultLang || DEFAULT_SHEET_LANG,
+        uiLang: payload.uiLang === 'en' ? 'en' : 'vi',
+      });
+      sendResponse({ ok: true, gasUrl: savedUrl, synced: Boolean(cloudRes) });
+    })();
+    return true;
+  }
+
   if (message.type === 'AUTH_GET_STATE') {
     (async () => {
-      const session = await getStoredAuthSession();
+      const stored = await chrome.storage.sync.get(['GAS_WEB_APP_URL']);
+      const gasUrl = normalizeGasUrl(stored.GAS_WEB_APP_URL);
+      const session = await ensureFreshAuthSession(gasUrl);
       sendResponse({ ok: true, session });
     })();
     return true;

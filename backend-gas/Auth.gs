@@ -7,12 +7,19 @@
  *   - ADMIN_EMAILS              : (Optional) Comma-separated admin emails
  *   - LEGACY_OWNER_EMAIL        : (Optional) Comma-separated email(s) allowed to access pre-auth rows with an empty
  *                                 `ownerEmail` column (empty = any authenticated user; set `NONE` to block all)
+ *   - SESSION_TTL_DAYS          : (Optional) App session lifetime in days (default: 30, max: 90)
+ *   - SESSION_SECRET            : (Auto-generated) HMAC-SHA256 secret for signing long-lived app session tokens
  */
 
 const TOKEN_INFO_ENDPOINT = "https://oauth2.googleapis.com/tokeninfo";
 const AUTH_CACHE_PREFIX = "nw_auth_v1_";
 const MAX_AUTH_CACHE_SECONDS = 300; // 5 minutes
+const SESSION_TOKEN_VERSION = "nw1";
+const DEFAULT_SESSION_TTL_DAYS = 30;
+const MAX_SESSION_TTL_DAYS = 90;
+const SESSION_SECRET_PROP = "SESSION_SECRET";
 let cachedLegacyOwnerSet = null;
+let cachedSessionSecret = null;
 
 /**
  * Create an Error with a structured error code for JSON responses.
@@ -54,6 +61,157 @@ function getLegacyOwnerSet() {
   }
   cachedLegacyOwnerSet = parseEmailSetProperty("LEGACY_OWNER_EMAIL");
   return cachedLegacyOwnerSet;
+}
+
+function getSessionTtlSeconds() {
+  const raw = PropertiesService.getScriptProperties().getProperty("SESSION_TTL_DAYS");
+  const parsed = Number(raw);
+  const days =
+    Number.isFinite(parsed) && parsed >= 1
+      ? Math.min(MAX_SESSION_TTL_DAYS, Math.floor(parsed))
+      : DEFAULT_SESSION_TTL_DAYS;
+  return days * 24 * 60 * 60;
+}
+
+function getOrCreateSessionSecret() {
+  if (cachedSessionSecret) {
+    return cachedSessionSecret;
+  }
+
+  const props = PropertiesService.getScriptProperties();
+  let secret = String(props.getProperty(SESSION_SECRET_PROP) || "").trim();
+  if (secret) {
+    cachedSessionSecret = secret;
+    return secret;
+  }
+
+  // Generate and persist a random secret under ScriptLock so concurrent logins agree on the same key
+  return withScriptLock(function () {
+    secret = String(props.getProperty(SESSION_SECRET_PROP) || "").trim();
+    if (!secret) {
+      const entropy =
+        Utilities.getUuid() +
+        ":" +
+        Utilities.getUuid() +
+        ":" +
+        Date.now() +
+        ":" +
+        Math.random();
+      const digest = Utilities.computeDigest(
+        Utilities.DigestAlgorithm.SHA_256,
+        entropy,
+        Utilities.Charset.UTF_8,
+      );
+      secret = Utilities.base64EncodeWebSafe(digest).replace(/=+$/, "");
+      props.setProperty(SESSION_SECRET_PROP, secret);
+    }
+    cachedSessionSecret = secret;
+    return secret;
+  });
+}
+
+function computeSessionSignature(signingInput, secret) {
+  const sigBytes = Utilities.computeHmacSha256Signature(
+    signingInput,
+    secret,
+    Utilities.Charset.UTF_8,
+  );
+  return Utilities.base64EncodeWebSafe(sigBytes).replace(/=+$/, "");
+}
+
+function constantTimeEquals(a, b) {
+  const strA = String(a || "");
+  const strB = String(b || "");
+  if (strA.length !== strB.length) return false;
+  let diff = 0;
+  for (let i = 0; i < strA.length; i++) {
+    diff |= strA.charCodeAt(i) ^ strB.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/**
+ * Mint an HMAC-SHA256 signed app session token (default 30 days) after verifying Google identity.
+ */
+function createSessionToken(identity) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expSec = nowSec + getSessionTtlSeconds();
+  const payloadObj = {
+    email: String(identity.email || "").trim().toLowerCase(),
+    name: String(identity.name || "").trim(),
+    picture: String(identity.picture || "").trim(),
+    iat: nowSec,
+    exp: expSec,
+  };
+  const payloadB64 = Utilities.base64EncodeWebSafe(
+    JSON.stringify(payloadObj),
+    Utilities.Charset.UTF_8,
+  ).replace(/=+$/, "");
+  const signingInput = SESSION_TOKEN_VERSION + "." + payloadB64;
+  const signature = computeSessionSignature(
+    signingInput,
+    getOrCreateSessionSecret(),
+  );
+  return {
+    token: signingInput + "." + signature,
+    exp: expSec,
+  };
+}
+
+/**
+ * Verify a long-lived NoteWords HMAC-SHA256 session token.
+ */
+function verifySessionToken(sessionToken) {
+  const raw = String(sessionToken || "").trim();
+  const parts = raw.split(".");
+  if (parts.length !== 3 || parts[0] !== SESSION_TOKEN_VERSION) {
+    throw createAuthError(
+      "UNAUTHORIZED",
+      "Invalid session token. Please sign in again.",
+    );
+  }
+
+  const signingInput = parts[0] + "." + parts[1];
+  const expectedSig = computeSessionSignature(
+    signingInput,
+    getOrCreateSessionSecret(),
+  );
+  if (!constantTimeEquals(parts[2], expectedSig)) {
+    throw createAuthError(
+      "UNAUTHORIZED",
+      "Invalid session signature. Please sign in again.",
+    );
+  }
+
+  let payload;
+  try {
+    const decodedBytes = Utilities.base64DecodeWebSafe(parts[1]);
+    const decodedJson = Utilities.newBlob(decodedBytes).getDataAsString("UTF-8");
+    payload = JSON.parse(decodedJson);
+  } catch (_err) {
+    throw createAuthError(
+      "UNAUTHORIZED",
+      "Malformed session token. Please sign in again.",
+    );
+  }
+
+  const email = String((payload && payload.email) || "").trim().toLowerCase();
+  const expSec = Number(payload && payload.exp) || 0;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  if (!email || !expSec || expSec <= nowSec) {
+    throw createAuthError(
+      "UNAUTHORIZED",
+      "Session has expired. Please sign in again.",
+    );
+  }
+
+  return {
+    email: email,
+    name: String((payload && payload.name) || "").trim(),
+    picture: String((payload && payload.picture) || "").trim(),
+    exp: expSec,
+  };
 }
 
 function hashTokenForCache(token) {
@@ -198,10 +356,24 @@ function verifyGoogleToken(idToken, accessToken) {
  * Returns { email, name, picture, isAdmin, exp }.
  */
 function authenticateRequest(payload) {
-  const identity = verifyGoogleToken(
-    payload && payload.idToken,
-    payload && payload.accessToken,
-  );
+  const cleanSessionToken = String((payload && payload.sessionToken) || "").trim();
+  const cleanIdToken = String((payload && payload.idToken) || "").trim();
+  const cleanAccessToken = String((payload && payload.accessToken) || "").trim();
+
+  let identity;
+  if (cleanSessionToken) {
+    try {
+      identity = verifySessionToken(cleanSessionToken);
+    } catch (sessionErr) {
+      if (cleanIdToken || cleanAccessToken) {
+        identity = verifyGoogleToken(cleanIdToken, cleanAccessToken);
+      } else {
+        throw sessionErr;
+      }
+    }
+  } else {
+    identity = verifyGoogleToken(cleanIdToken, cleanAccessToken);
+  }
 
   const allowedEmails = parseEmailSetProperty("ALLOWED_EMAILS");
   if (Object.keys(allowedEmails).length > 0 && !allowedEmails[identity.email]) {

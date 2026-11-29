@@ -9,6 +9,7 @@ import {
   LogOut,
 } from 'lucide-react';
 import GoogleSignInButton from './GoogleSignInButton';
+import { hasAuthToken } from '../utils/auth';
 import { getTranslations } from '../utils/i18n';
 
 export default function AuthGate({
@@ -31,7 +32,7 @@ export default function AuthGate({
   const t = translations.auth;
   const settingsT = translations.settings;
 
-  const isSignedIn = Boolean(authSession?.idToken);
+  const isSignedIn = hasAuthToken(authSession);
 
   const handleGasSubmit = (e) => {
     e.preventDefault();

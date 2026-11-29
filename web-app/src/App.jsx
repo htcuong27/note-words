@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import Navbar from './components/Navbar';
 import AuthGate from './components/AuthGate';
@@ -24,9 +24,15 @@ import {
   clearAuthSession,
   getAuthSession,
   getGoogleClientId,
+  hasAuthToken,
+  parseJwtPayload,
   saveAuthSessionFromIdToken,
+  saveRefreshedSession,
+  shouldRenewSession,
   subscribeAuthChange,
+  updateSessionProfileToken,
 } from './utils/auth';
+import { fetchUserProfile, saveUserProfile } from './utils/profileApi';
 import {
   notifyExtensionUiLang,
   requestExtensionUiLang,
@@ -57,9 +63,14 @@ export default function App() {
 
     const handleAuthStorage = (event) => {
       if (event.key === null || event.key === AUTH_STORAGE_KEYS.AUTH_SESSION) {
-        setAuthSessionState(getAuthSession());
+        const nextSession = getAuthSession();
+        setAuthSessionState(nextSession);
+        setApiUrlState(nextSession ? getApiUrl(nextSession.email) : '');
       }
-      if (event.key === STORAGE_KEYS.GAS_URL) {
+      if (
+        event.key === STORAGE_KEYS.GAS_URL ||
+        event.key === STORAGE_KEYS.GAS_URLS_BY_EMAIL
+      ) {
         setApiUrlState(getApiUrl());
       }
     };
@@ -126,14 +137,57 @@ export default function App() {
       setSigningIn(true);
       setAuthError('');
       try {
-        let serverUser = null;
-        if (apiUrl) {
-          serverUser = await verifyAuthSession({ url: apiUrl, idToken });
+        const claims = parseJwtPayload(idToken) || {};
+        const decodedEmail = String(claims.email || '').trim().toLowerCase();
+
+        // Fetch per-user GAS URL & preferences from Cloudflare D1 registry (if configured)
+        const cloudRes = await fetchUserProfile({ idToken });
+        const cloudProfile = cloudRes?.profile || null;
+        const resolvedEmail = cloudRes?.email || decodedEmail;
+        const localUrl = getApiUrl(resolvedEmail);
+        const resolvedUrl = cloudProfile?.gasUrl || localUrl;
+
+        let authResult = null;
+        if (resolvedUrl) {
+          authResult = await verifyAuthSession({ url: resolvedUrl, idToken });
         }
-        const saved = saveAuthSessionFromIdToken(idToken, serverUser);
+
+        const saved = saveAuthSessionFromIdToken(idToken, authResult, cloudRes);
         setAuthSessionState(saved);
+
+        if (resolvedUrl) {
+          const savedUrl = setApiUrl(resolvedUrl, saved?.email || resolvedEmail);
+          setApiUrlState(savedUrl);
+
+          if (cloudProfile?.defaultLang) {
+            const savedLang = setCurrentLang(cloudProfile.defaultLang);
+            setCurrentLangState(savedLang);
+          }
+          if (cloudProfile?.uiLang) {
+            const savedUi = setUiLang(cloudProfile.uiLang, Date.now());
+            setUiLangState(savedUi);
+            notifyExtensionUiLang(savedUi, Date.now());
+          }
+
+          // Backfill cloud registry if user already had a local GAS URL but no D1 record yet
+          if (!cloudProfile?.gasUrl && cloudRes?.profileToken) {
+            saveUserProfile({
+              gasUrl: savedUrl,
+              defaultLang: currentLang,
+              uiLang,
+              profileToken: cloudRes.profileToken,
+            }).then((synced) => {
+              if (synced?.profileToken) {
+                updateSessionProfileToken(synced.profileToken, synced.profileExp);
+              }
+            });
+          }
+        } else {
+          setApiUrlState('');
+        }
       } catch (err) {
         clearAuthSession();
+        setApiUrlState('');
         setAuthError(
           err?.message || getTranslations(uiLang).auth.signInFailed
         );
@@ -141,27 +195,41 @@ export default function App() {
         setSigningIn(false);
       }
     },
-    [apiUrl, uiLang]
+    [currentLang, uiLang]
   );
 
   const handleCompleteGasSetup = useCallback(
     async (rawUrl) => {
       const trimmedUrl = String(rawUrl || '').trim();
-      if (!trimmedUrl || !authSession?.idToken) return;
+      if (!trimmedUrl || !hasAuthToken(authSession)) return;
       setConnectingUrl(true);
       setAuthError('');
       try {
-        const serverUser = await verifyAuthSession({
+        const authResult = await verifyAuthSession({
           url: trimmedUrl,
           idToken: authSession.idToken,
+          sessionToken: authSession.sessionToken,
         });
         const savedSession = saveAuthSessionFromIdToken(
           authSession.idToken,
-          serverUser
+          authResult
         );
         setAuthSessionState(savedSession);
-        const savedUrl = setApiUrl(trimmedUrl);
+        const savedUrl = setApiUrl(trimmedUrl, savedSession?.email);
         setApiUrlState(savedUrl);
+
+        // Persist user's GAS URL to Cloudflare D1 registry (non-fatal if D1 not configured)
+        const synced = await saveUserProfile({
+          gasUrl: savedUrl,
+          defaultLang: currentLang,
+          uiLang,
+          idToken: authSession.idToken,
+          profileToken: authSession.profileToken,
+        });
+        if (synced?.profileToken) {
+          updateSessionProfileToken(synced.profileToken, synced.profileExp);
+        }
+
         setActivePage('review');
       } catch (err) {
         setAuthError(
@@ -171,27 +239,66 @@ export default function App() {
         setConnectingUrl(false);
       }
     },
-    [authSession, uiLang]
+    [authSession, currentLang, uiLang]
   );
 
   const handleSignOut = useCallback(() => {
     clearWordsCache();
     clearAuthSession();
+    setApiUrlState('');
     setAuthError('');
   }, []);
 
   const handleSaveSettings = ({ url, lang, uiLanguage }) => {
-    const savedUrl = setApiUrl(url);
+    const savedUrl = setApiUrl(url, authSession?.email);
     const savedLang = setCurrentLang(lang);
     setApiUrlState(savedUrl);
     setCurrentLangState(savedLang);
+    const nextUiLang = uiLanguage || uiLang;
     if (uiLanguage) {
       handleChangeUiLang(uiLanguage);
     }
+
+    if (savedUrl && (authSession?.profileToken || authSession?.idToken)) {
+      saveUserProfile({
+        gasUrl: savedUrl,
+        defaultLang: savedLang,
+        uiLang: nextUiLang,
+        idToken: authSession.idToken,
+        profileToken: authSession.profileToken,
+      }).then((synced) => {
+        if (synced?.profileToken) {
+          updateSessionProfileToken(synced.profileToken, synced.profileExp);
+        }
+      });
+    }
   };
 
-  const isAuthenticated = Boolean(authSession?.idToken);
+  const isAuthenticated = hasAuthToken(authSession);
   const isReady = isAuthenticated && Boolean(apiUrl);
+  const renewAttemptedRef = useRef('');
+
+  // Silently upgrade legacy 1-hour idToken sessions or slide-renew expiring 30-day sessions
+  useEffect(() => {
+    if (!isReady || !shouldRenewSession(authSession)) return;
+    const attemptKey = `${apiUrl}::${authSession.sessionToken || authSession.idToken}`;
+    if (renewAttemptedRef.current === attemptKey) return;
+    renewAttemptedRef.current = attemptKey;
+
+    verifyAuthSession({
+      url: apiUrl,
+      idToken: authSession.idToken,
+      sessionToken: authSession.sessionToken,
+    })
+      .then((authResult) => {
+        if (authResult?.sessionToken) {
+          saveRefreshedSession(authResult, authSession);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: UNAUTHORIZED is already handled by parseGasResponse
+      });
+  }, [isReady, apiUrl, authSession]);
 
   return (
     <div data-ui-lang={uiLang} className="min-h-dvh bg-slate-50 text-slate-900">

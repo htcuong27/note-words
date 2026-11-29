@@ -1,0 +1,13 @@
+name = "note-word"
+pages_build_output_dir = "dist"
+compatibility_date = "2025-01-01"
+
+# Cloudflare D1 binding for per-user GAS Web App URL registry (/api/profile)
+# Run once to create the database and replace database_id below:
+#   npx wrangler d1 create notewords-db
+#   npx wrangler d1 migrations apply notewords-db --remote
+[[d1_databases]]
+binding = "DB"
+database_name = "notewords-db"
+database_id = "fb9f1339-6c1c-423a-887f-91571da4a5d4"
+migrations_dir = "migrations"

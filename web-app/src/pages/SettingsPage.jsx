@@ -78,7 +78,7 @@ export default function SettingsPage({
       });
       return;
     }
-    if (!authSession?.idToken) {
+    if (!authSession?.sessionToken && !authSession?.idToken) {
       setTestResult({
         ok: false,
         message: t.signInBeforeTest,

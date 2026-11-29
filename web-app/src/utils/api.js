@@ -9,11 +9,12 @@ import { isWordDue } from './sm2';
 import {
   clearAuthSession,
   getAuthSession,
-  getValidIdToken,
+  getValidAuthCredentials,
 } from './auth';
 
 export const STORAGE_KEYS = {
   GAS_URL: 'GAS_WEB_APP_URL',
+  GAS_URLS_BY_EMAIL: 'NOTE_WORD_GAS_URLS_BY_EMAIL_V1',
   LANG: 'NOTE_WORD_LANG',
   UI_LANG: 'NOTE_WORD_UI_LANG',
   UI_LANG_UPDATED_AT: 'NOTE_WORD_UI_LANG_UPDATED_AT',
@@ -175,20 +176,77 @@ export const SUPPORTED_LANGUAGES = [
   },
 ];
 
-export function getApiUrl() {
+function readGasUrlMap() {
   try {
+    const raw = localStorage.getItem(STORAGE_KEYS.GAS_URLS_BY_EMAIL);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeGasUrlMap(map) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.GAS_URLS_BY_EMAIL, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getApiUrl(emailOverride) {
+  try {
+    const email = String(
+      emailOverride !== undefined ? emailOverride : getAuthSession()?.email || ''
+    )
+      .trim()
+      .toLowerCase();
+    const map = readGasUrlMap();
+
+    if (email) {
+      if (map[email]) {
+        return String(map[email]).trim();
+      }
+      // Only fall back to legacy single-user GAS_WEB_APP_URL if no account has claimed the map yet
+      if (Object.keys(map).length === 0) {
+        return (localStorage.getItem(STORAGE_KEYS.GAS_URL) || '').trim();
+      }
+      return '';
+    }
+
     return (localStorage.getItem(STORAGE_KEYS.GAS_URL) || '').trim();
   } catch {
     return '';
   }
 }
 
-export function setApiUrl(url) {
+export function setApiUrl(url, emailOverride) {
   const trimmed = String(url || '').trim();
-  if (trimmed) {
-    localStorage.setItem(STORAGE_KEYS.GAS_URL, trimmed);
-  } else {
-    localStorage.removeItem(STORAGE_KEYS.GAS_URL);
+  const email = String(
+    emailOverride !== undefined ? emailOverride : getAuthSession()?.email || ''
+  )
+    .trim()
+    .toLowerCase();
+
+  try {
+    if (email) {
+      const map = readGasUrlMap();
+      if (trimmed) {
+        map[email] = trimmed;
+      } else {
+        delete map[email];
+      }
+      writeGasUrlMap(map);
+    }
+
+    if (trimmed) {
+      localStorage.setItem(STORAGE_KEYS.GAS_URL, trimmed);
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.GAS_URL);
+    }
+  } catch {
+    // Ignore storage errors
   }
   return trimmed;
 }
@@ -299,11 +357,23 @@ async function parseGasResponse(response) {
   return json;
 }
 
-async function postGas(payload, overrideUrl, overrideIdToken) {
+async function postGas(payload, overrideUrl, overrideAuth) {
   const baseUrl = requireApiUrl(overrideUrl);
-  const idToken =
-    overrideIdToken !== undefined ? String(overrideIdToken || '').trim() : getValidIdToken();
-  if (!idToken) {
+  let sessionToken = '';
+  let idToken = '';
+
+  if (typeof overrideAuth === 'string') {
+    idToken = overrideAuth.trim();
+  } else if (overrideAuth && typeof overrideAuth === 'object') {
+    sessionToken = String(overrideAuth.sessionToken || '').trim();
+    idToken = String(overrideAuth.idToken || '').trim();
+  } else {
+    const creds = getValidAuthCredentials();
+    sessionToken = creds?.sessionToken || '';
+    idToken = creds?.idToken || '';
+  }
+
+  if (!sessionToken && !idToken) {
     const isEn = getUiLang() === 'en';
     const err = new Error(
       isEn
@@ -314,25 +384,37 @@ async function postGas(payload, overrideUrl, overrideIdToken) {
     throw err;
   }
 
+  const body = { ...payload };
+  if (sessionToken) {
+    body.sessionToken = sessionToken;
+  }
+  if (idToken) {
+    body.idToken = idToken;
+  }
+
   const response = await fetch(baseUrl, {
     method: 'POST',
     headers: {
       'Content-Type': 'text/plain;charset=utf-8',
     },
-    body: JSON.stringify({
-      ...payload,
-      idToken,
-    }),
+    body: JSON.stringify(body),
   });
   return parseGasResponse(response);
 }
 
 /**
- * Verify Google ID token with the GAS backend and return the authorized user profile.
+ * Verify Google ID token or renew session token with the GAS backend.
+ * Returns `{ user, sessionToken, sessionExp }`.
  */
-export async function verifyAuthSession({ url, idToken } = {}) {
-  const json = await postGas({ action: 'AUTH_ME' }, url, idToken);
-  return json.user || null;
+export async function verifyAuthSession({ url, idToken, sessionToken } = {}) {
+  const authOverride =
+    idToken || sessionToken ? { idToken, sessionToken } : undefined;
+  const json = await postGas({ action: 'AUTH_ME' }, url, authOverride);
+  return {
+    user: json.user || null,
+    sessionToken: String(json.sessionToken || '').trim(),
+    sessionExp: Number(json.sessionExp) || 0,
+  };
 }
 
 /**

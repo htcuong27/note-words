@@ -11,6 +11,7 @@ export const AUTH_STORAGE_KEYS = {
 };
 
 const EXPIRY_BUFFER_SEC = 60;
+const SESSION_RENEW_THRESHOLD_SEC = 7 * 24 * 60 * 60; // Renew when < 7 days remain
 const authListeners = new Set();
 
 function notifyAuthListeners(session) {
@@ -54,12 +55,26 @@ export function parseJwtPayload(token) {
   }
 }
 
+export function hasAuthToken(session) {
+  return Boolean(session && (session.sessionToken || session.idToken));
+}
+
 export function isSessionExpired(session) {
-  if (!session || !session.idToken) return true;
+  if (!hasAuthToken(session)) return true;
   const exp = Number(session.exp) || 0;
   if (!exp) return false;
   const nowSec = Math.floor(Date.now() / 1000);
   return exp <= nowSec + EXPIRY_BUFFER_SEC;
+}
+
+export function shouldRenewSession(session) {
+  if (!hasAuthToken(session) || isSessionExpired(session)) return false;
+  // Upgrade legacy 1-hour idToken-only sessions to a 30-day backend sessionToken
+  if (!session.sessionToken && session.idToken) return true;
+  const exp = Number(session.exp) || 0;
+  if (!exp) return false;
+  const nowSec = Math.floor(Date.now() / 1000);
+  return exp - nowSec < SESSION_RENEW_THRESHOLD_SEC;
 }
 
 export function getAuthSession() {
@@ -67,7 +82,7 @@ export function getAuthSession() {
     const raw = localStorage.getItem(AUTH_STORAGE_KEYS.AUTH_SESSION);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || !parsed.idToken || isSessionExpired(parsed)) {
+    if (!hasAuthToken(parsed) || isSessionExpired(parsed)) {
       return null;
     }
     return parsed;
@@ -76,22 +91,46 @@ export function getAuthSession() {
   }
 }
 
-export function getValidIdToken() {
+export function getValidAuthCredentials() {
   const session = getAuthSession();
-  return session ? session.idToken : '';
+  if (!session) return null;
+  return {
+    sessionToken: String(session.sessionToken || '').trim(),
+    idToken: String(session.idToken || '').trim(),
+  };
 }
 
-export function saveAuthSessionFromIdToken(idToken, serverUser = null) {
-  const cleanToken = String(idToken || '').trim();
-  if (!cleanToken) return null;
+export function getValidIdToken() {
+  const session = getAuthSession();
+  return session ? session.idToken || '' : '';
+}
 
-  const claims = parseJwtPayload(cleanToken) || {};
+export function saveAuthSessionFromIdToken(idToken, authResult = null, profileAuth = null) {
+  const cleanIdToken = String(idToken || '').trim();
+  const serverUser = authResult?.user || authResult || null;
+  const sessionToken = String(authResult?.sessionToken || '').trim();
+  const sessionExp = Number(authResult?.sessionExp) || 0;
+
+  if (!sessionToken && !cleanIdToken) return null;
+
+  const claims = cleanIdToken ? parseJwtPayload(cleanIdToken) || {} : {};
+  const existing = getAuthSession();
+  const profileToken = String(
+    profileAuth?.profileToken || authResult?.profileToken || existing?.profileToken || ''
+  ).trim();
+  const profileExp = Number(
+    profileAuth?.profileExp || authResult?.profileExp || existing?.profileExp || 0
+  );
+
   const session = {
-    idToken: cleanToken,
+    idToken: sessionToken ? '' : cleanIdToken,
+    sessionToken,
+    profileToken,
+    profileExp,
     email: String(serverUser?.email || claims.email || '').trim().toLowerCase(),
     name: String(serverUser?.name || claims.name || '').trim(),
     picture: String(serverUser?.picture || claims.picture || '').trim(),
-    exp: Number(claims.exp) || 0,
+    exp: sessionToken ? sessionExp : Number(claims.exp) || 0,
     isAdmin: Boolean(serverUser?.isAdmin),
   };
 
@@ -102,6 +141,56 @@ export function saveAuthSessionFromIdToken(idToken, serverUser = null) {
   }
   notifyAuthListeners(session);
   return session;
+}
+
+export function saveRefreshedSession(authResult, currentSession = null) {
+  const sessionToken = String(authResult?.sessionToken || '').trim();
+  const sessionExp = Number(authResult?.sessionExp) || 0;
+  if (!sessionToken) return currentSession;
+
+  const serverUser = authResult?.user || null;
+  const base = currentSession || getAuthSession() || {};
+  const session = {
+    idToken: '',
+    sessionToken,
+    profileToken: String(base.profileToken || '').trim(),
+    profileExp: Number(base.profileExp) || 0,
+    email: String(serverUser?.email || base.email || '').trim().toLowerCase(),
+    name: String(serverUser?.name || base.name || '').trim(),
+    picture: String(serverUser?.picture || base.picture || '').trim(),
+    exp: sessionExp || Number(base.exp) || 0,
+    isAdmin:
+      serverUser?.isAdmin !== undefined
+        ? Boolean(serverUser.isAdmin)
+        : Boolean(base.isAdmin),
+  };
+
+  try {
+    localStorage.setItem(AUTH_STORAGE_KEYS.AUTH_SESSION, JSON.stringify(session));
+  } catch {
+    // Ignore storage errors
+  }
+  notifyAuthListeners(session);
+  return session;
+}
+
+export function updateSessionProfileToken(profileToken, profileExp = 0) {
+  const cleanToken = String(profileToken || '').trim();
+  if (!cleanToken) return null;
+  const current = getAuthSession();
+  if (!current) return null;
+  const next = {
+    ...current,
+    profileToken: cleanToken,
+    profileExp: Number(profileExp) || current.profileExp || 0,
+  };
+  try {
+    localStorage.setItem(AUTH_STORAGE_KEYS.AUTH_SESSION, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+  notifyAuthListeners(next);
+  return next;
 }
 
 export function clearAuthSession() {

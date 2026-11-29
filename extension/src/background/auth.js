@@ -6,7 +6,21 @@
  */
 
 export const AUTH_SESSION_KEY = 'AUTH_SESSION';
+export const GAS_URLS_BY_EMAIL_KEY = 'GAS_WEB_APP_URLS_BY_EMAIL';
+const DEFAULT_PROFILE_API_URL = 'https://note-word.pages.dev/api/profile';
 const EXPIRY_BUFFER_SEC = 60;
+const SESSION_RENEW_THRESHOLD_SEC = 7 * 24 * 60 * 60; // Renew when < 7 days remain
+
+function getProfileApiUrl() {
+  try {
+    return (
+      String(import.meta.env?.VITE_PROFILE_API_URL || '').trim() ||
+      DEFAULT_PROFILE_API_URL
+    );
+  } catch {
+    return DEFAULT_PROFILE_API_URL;
+  }
+}
 
 export function parseJwtPayload(token) {
   try {
@@ -23,18 +37,31 @@ export function parseJwtPayload(token) {
   }
 }
 
+export function hasAuthToken(session) {
+  return Boolean(session && (session.sessionToken || session.idToken));
+}
+
 export function isSessionExpired(session) {
-  if (!session || !session.idToken) return true;
+  if (!hasAuthToken(session)) return true;
   const exp = Number(session.exp) || 0;
   if (!exp) return false;
   const nowSec = Math.floor(Date.now() / 1000);
   return exp <= nowSec + EXPIRY_BUFFER_SEC;
 }
 
+export function shouldRenewSession(session) {
+  if (!hasAuthToken(session) || isSessionExpired(session)) return false;
+  if (!session.sessionToken && session.idToken) return true;
+  const exp = Number(session.exp) || 0;
+  if (!exp) return false;
+  const nowSec = Math.floor(Date.now() / 1000);
+  return exp - nowSec < SESSION_RENEW_THRESHOLD_SEC;
+}
+
 export async function getStoredAuthSession() {
   const data = await chrome.storage.local.get([AUTH_SESSION_KEY]);
   const session = data[AUTH_SESSION_KEY];
-  if (!session || !session.idToken || isSessionExpired(session)) {
+  if (!hasAuthToken(session) || isSessionExpired(session)) {
     return null;
   }
   return session;
@@ -42,6 +69,250 @@ export async function getStoredAuthSession() {
 
 export async function clearStoredAuthSession() {
   await chrome.storage.local.remove([AUTH_SESSION_KEY]);
+}
+
+function normalizeGasUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    parsed.pathname = parsed.pathname.replace(/\/+$/, '');
+    return parsed.toString();
+  } catch {
+    return trimmed.replace(/\/+$/, '');
+  }
+}
+
+export async function getGasUrlForEmail(email) {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const stored = await chrome.storage.sync.get([
+    GAS_URLS_BY_EMAIL_KEY,
+    'GAS_WEB_APP_URL',
+  ]);
+  const map =
+    stored[GAS_URLS_BY_EMAIL_KEY] &&
+    typeof stored[GAS_URLS_BY_EMAIL_KEY] === 'object'
+      ? stored[GAS_URLS_BY_EMAIL_KEY]
+      : {};
+
+  if (normalizedEmail) {
+    if (map[normalizedEmail]) {
+      return normalizeGasUrl(map[normalizedEmail]);
+    }
+    if (Object.keys(map).length === 0) {
+      return normalizeGasUrl(stored.GAS_WEB_APP_URL);
+    }
+    return '';
+  }
+
+  return normalizeGasUrl(stored.GAS_WEB_APP_URL);
+}
+
+export async function setGasUrlForEmail(email, rawUrl) {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const cleanUrl = normalizeGasUrl(rawUrl);
+  const stored = await chrome.storage.sync.get([GAS_URLS_BY_EMAIL_KEY]);
+  const map =
+    stored[GAS_URLS_BY_EMAIL_KEY] &&
+    typeof stored[GAS_URLS_BY_EMAIL_KEY] === 'object'
+      ? { ...stored[GAS_URLS_BY_EMAIL_KEY] }
+      : {};
+
+  if (normalizedEmail) {
+    if (cleanUrl) {
+      map[normalizedEmail] = cleanUrl;
+    } else {
+      delete map[normalizedEmail];
+    }
+  }
+
+  await chrome.storage.sync.set({
+    [GAS_URLS_BY_EMAIL_KEY]: map,
+    GAS_WEB_APP_URL: cleanUrl,
+  });
+
+  return cleanUrl;
+}
+
+export async function fetchCloudProfile({ idToken, profileToken } = {}) {
+  const bearer = String(profileToken || idToken || '').trim();
+  if (!bearer) return null;
+
+  try {
+    const response = await fetch(getProfileApiUrl(), {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${bearer}`,
+      },
+    });
+    if (!response.ok) return null;
+    const json = await response.json();
+    if (!json || json.ok !== true) return null;
+    return {
+      email: String(json.email || '').trim().toLowerCase(),
+      profile: json.profile || null,
+      profileToken: String(json.profileToken || '').trim(),
+      profileExp: Number(json.profileExp) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCloudProfile({
+  gasUrl,
+  defaultLang = 'English',
+  uiLang = 'vi',
+  idToken,
+  profileToken,
+} = {}) {
+  const cleanGasUrl = normalizeGasUrl(gasUrl);
+  const storedSession = await getStoredAuthSession();
+  const bearer = String(
+    profileToken ||
+      storedSession?.profileToken ||
+      idToken ||
+      storedSession?.idToken ||
+      ''
+  ).trim();
+  if (!bearer || !cleanGasUrl) return null;
+
+  try {
+    const response = await fetch(getProfileApiUrl(), {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${bearer}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        gasUrl: cleanGasUrl,
+        defaultLang,
+        uiLang,
+      }),
+    });
+    if (!response.ok) return null;
+    const json = await response.json();
+    if (!json || json.ok !== true) return null;
+
+    if (json.profileToken && storedSession) {
+      await chrome.storage.local.set({
+        [AUTH_SESSION_KEY]: {
+          ...storedSession,
+          profileToken: String(json.profileToken).trim(),
+          profileExp: Number(json.profileExp) || storedSession.profileExp || 0,
+        },
+      });
+    }
+
+    return {
+      email: String(json.email || '').trim().toLowerCase(),
+      profile: json.profile || null,
+      profileToken: String(json.profileToken || '').trim(),
+      profileExp: Number(json.profileExp) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Exchange a Google `idToken` (or renew an existing `sessionToken`) with GAS `AUTH_ME`
+ * for a long-lived HMAC-signed `sessionToken` (default 30 days).
+ */
+export async function exchangeForBackendSession(gasUrl, currentSession) {
+  const cleanUrl = normalizeGasUrl(gasUrl);
+  if (!cleanUrl || !hasAuthToken(currentSession)) {
+    return { ok: true, session: currentSession };
+  }
+
+  const body = { action: 'AUTH_ME' };
+  if (currentSession.sessionToken) {
+    body.sessionToken = currentSession.sessionToken;
+  }
+  if (currentSession.idToken) {
+    body.idToken = currentSession.idToken;
+  }
+
+  try {
+    const response = await fetch(cleanUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      credentials: 'omit',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!response.ok) {
+      return { ok: true, session: currentSession };
+    }
+
+    const json = await response.json();
+    if (!json || json.success === false) {
+      if (json?.code === 'UNAUTHORIZED') {
+        await clearStoredAuthSession();
+        return {
+          ok: false,
+          code: 'UNAUTHORIZED',
+          error: json?.error || 'Session expired. Please sign in again.',
+        };
+      }
+      return { ok: true, session: currentSession };
+    }
+
+    const nextSessionToken = String(json.sessionToken || '').trim();
+    const nextSessionExp = Number(json.sessionExp) || 0;
+    if (!nextSessionToken) {
+      // Older GAS deployment without sessionToken support — keep current idToken session
+      return { ok: true, session: currentSession };
+    }
+
+    const serverUser = json.user || {};
+    const upgraded = {
+      idToken: '',
+      sessionToken: nextSessionToken,
+      profileToken: String(currentSession.profileToken || '').trim(),
+      profileExp: Number(currentSession.profileExp) || 0,
+      email: String(serverUser.email || currentSession.email || '').trim().toLowerCase(),
+      name: String(serverUser.name || currentSession.name || '').trim(),
+      picture: String(serverUser.picture || currentSession.picture || '').trim(),
+      exp: nextSessionExp || Number(currentSession.exp) || 0,
+      isAdmin: Boolean(serverUser.isAdmin),
+    };
+
+    await chrome.storage.local.set({ [AUTH_SESSION_KEY]: upgraded });
+    return { ok: true, session: upgraded };
+  } catch {
+    // Non-fatal network error: keep using the existing valid token
+    return { ok: true, session: currentSession };
+  }
+}
+
+/**
+ * Return a valid auth session, upgrading/renewing the 30-day backend session when needed,
+ * or attempting a silent non-interactive Google re-auth if expired.
+ */
+export async function ensureFreshAuthSession(gasUrl = '') {
+  let session = await getStoredAuthSession();
+  if (!session) {
+    const silentRes = await signInWithGoogle({ interactive: false });
+    if (silentRes?.ok && hasAuthToken(silentRes.session)) {
+      session = silentRes.session;
+    } else {
+      return null;
+    }
+  }
+
+  if (gasUrl && shouldRenewSession(session)) {
+    const exchanged = await exchangeForBackendSession(gasUrl, session);
+    if (!exchanged.ok) {
+      return null;
+    }
+    session = exchanged.session;
+  }
+
+  return session;
 }
 
 function generateNonce() {
@@ -55,8 +326,9 @@ function generateNonce() {
  * Reads `VITE_GOOGLE_CLIENT_ID` from build environment (no user-facing Client ID setting).
  */
 export async function signInWithGoogle({ interactive = true } = {}) {
-  const syncData = await chrome.storage.sync.get(['UI_LANG']);
+  const syncData = await chrome.storage.sync.get(['UI_LANG', 'GAS_WEB_APP_URL']);
   const uiLang = syncData.UI_LANG === 'en' ? 'en' : 'vi';
+  const gasUrl = normalizeGasUrl(syncData.GAS_WEB_APP_URL);
   const clientId = String(import.meta.env?.VITE_GOOGLE_CLIENT_ID || '').trim();
 
   if (!clientId) {
@@ -78,7 +350,9 @@ export async function signInWithGoogle({ interactive = true } = {}) {
   authUrl.searchParams.set('response_type', 'id_token');
   authUrl.searchParams.set('scope', 'openid email profile');
   authUrl.searchParams.set('nonce', nonce);
-  authUrl.searchParams.set('prompt', 'select_account');
+  if (interactive) {
+    authUrl.searchParams.set('prompt', 'select_account');
+  }
 
   let responseUrl;
   try {
@@ -138,14 +412,62 @@ export async function signInWithGoogle({ interactive = true } = {}) {
     };
   }
 
+  const email = String(claims.email || '').trim().toLowerCase();
+  const cloudRes = await fetchCloudProfile({ idToken });
+  const cloudProfile = cloudRes?.profile || null;
+  const resolvedEmail = cloudRes?.email || email;
+  const localGasUrl = await getGasUrlForEmail(resolvedEmail);
+  const resolvedGasUrl = normalizeGasUrl(cloudProfile?.gasUrl || localGasUrl);
+
+  const syncUpdates = {};
+  if (cloudProfile?.defaultLang) {
+    syncUpdates.NOTE_WORD_LANG = cloudProfile.defaultLang;
+  }
+  if (cloudProfile?.uiLang) {
+    syncUpdates.UI_LANG = cloudProfile.uiLang;
+    syncUpdates.UI_LANG_UPDATED_AT = Date.now();
+  }
+  if (Object.keys(syncUpdates).length > 0) {
+    await chrome.storage.sync.set(syncUpdates);
+  }
+
+  // Always isolate active GAS_WEB_APP_URL to the signed-in account
+  await setGasUrlForEmail(resolvedEmail, resolvedGasUrl);
+
   const session = {
     idToken,
-    email: String(claims.email || '').trim().toLowerCase(),
+    sessionToken: '',
+    profileToken: String(cloudRes?.profileToken || '').trim(),
+    profileExp: Number(cloudRes?.profileExp) || 0,
+    email: resolvedEmail,
     name: String(claims.name || '').trim(),
     picture: String(claims.picture || '').trim(),
     exp: Number(claims.exp) || 0,
   };
 
   await chrome.storage.local.set({ [AUTH_SESSION_KEY]: session });
-  return { ok: true, session };
+
+  // Backfill D1 registry if user already had a local GAS URL for this email
+  if (resolvedGasUrl && !cloudProfile?.gasUrl && cloudRes?.profileToken) {
+    const currentSync = await chrome.storage.sync.get([
+      'NOTE_WORD_LANG',
+      'UI_LANG',
+    ]);
+    await saveCloudProfile({
+      gasUrl: resolvedGasUrl,
+      defaultLang: currentSync.NOTE_WORD_LANG || 'English',
+      uiLang: currentSync.UI_LANG === 'en' ? 'en' : 'vi',
+      profileToken: cloudRes.profileToken,
+    });
+  }
+
+  if (resolvedGasUrl) {
+    const exchanged = await exchangeForBackendSession(resolvedGasUrl, session);
+    if (!exchanged.ok) {
+      return exchanged;
+    }
+    return { ok: true, session: exchanged.session, gasUrl: resolvedGasUrl };
+  }
+
+  return { ok: true, session, gasUrl: '' };
 }

@@ -12,6 +12,7 @@ import {
   normalizeGasUrl,
   openWebAppTab,
   saveSyncSettings,
+  saveUserProfileCloud,
   signInGoogleExtension,
   signOutGoogleExtension,
 } from './storage';
@@ -121,7 +122,7 @@ export default function Popup() {
         setAuthSession(session);
         setSheetLang(savedSheet);
 
-        if (savedGas && session?.idToken) {
+        if (savedGas && (session?.sessionToken || session?.idToken)) {
           const expectedKey = `${savedGas}::${session.email || ''}::${savedSheet}`;
           const todayStr = getTodayDateString();
           const hasMatchingCache =
@@ -225,19 +226,22 @@ export default function Popup() {
         return;
       }
       setAuthSession(res.session || null);
-      if (gasUrl.trim()) {
-        await fetchDueWords(gasUrl, sheetLang, uiLang, { force: true });
+      const nextGasUrl = normalizeGasUrl(res.gasUrl || '');
+      setGasUrl(nextGasUrl);
+      if (nextGasUrl) {
+        await fetchDueWords(nextGasUrl, sheetLang, uiLang, { force: true });
       }
     } catch (err) {
       setErrorMsg(err?.message || 'Sign-in failed');
     } finally {
       setSigningIn(false);
     }
-  }, [fetchDueWords, gasUrl, sheetLang, uiLang]);
+  }, [fetchDueWords, sheetLang, uiLang]);
 
   const handleSignOut = useCallback(async () => {
     await signOutGoogleExtension();
     setAuthSession(null);
+    setGasUrl('');
     setDueWords([]);
     setLastUpdatedAt(null);
     setWordsError('');
@@ -263,9 +267,14 @@ export default function Popup() {
         NOTE_WORD_LANG: sheetLang,
         UI_LANG: uiLang,
       });
+      await saveUserProfileCloud({
+        gasUrl: trimmedGas,
+        defaultLang: sheetLang,
+        uiLang,
+      });
       setGasUrl(trimmedGas);
       setStatusMsg(t.savedSuccess);
-      if (authSession?.idToken) {
+      if (authSession?.sessionToken || authSession?.idToken) {
         await fetchDueWords(trimmedGas, sheetLang, uiLang, { force: true });
       }
       if (saveRedirectTimerRef.current !== null) {
@@ -282,7 +291,9 @@ export default function Popup() {
   };
 
   const isConfigured = Boolean(gasUrl.trim());
-  const isAuthenticated = Boolean(authSession?.idToken);
+  const isAuthenticated = Boolean(
+    authSession?.sessionToken || authSession?.idToken
+  );
   const isReady = isAuthenticated && isConfigured;
 
   return (
