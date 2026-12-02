@@ -62,11 +62,12 @@ function getGoogleTtsLang(lang = 'English') {
   return LANG_GOOGLE_TTS_MAP[lang] || 'en';
 }
 
+// Use same-origin /api/tts proxy (Cloudflare Pages Function in prod, Vite proxy in dev)
+// because index.html requires `strict-origin-when-cross-origin` for Google Sign-In,
+// and direct Google TTS requests with a Referer header fail with 404 / ERR_BLOCKED_BY_ORB.
 function buildGoogleTtsUrl(text, lang = 'English') {
   const tl = getGoogleTtsLang(lang);
-  return `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(
-    tl
-  )}&q=${encodeURIComponent(text)}`;
+  return `/api/tts?tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(text)}`;
 }
 
 function ensureVoicesPrewarmed() {
