@@ -80,30 +80,47 @@ function fetchPhonetic(text, lang) {
 
 /**
  * Server-side SM-2 calculation fallback (used when UPDATE_REVIEW receives `quality` 0-5).
+ * Aligned with web-app/src/utils/sm2.js (RATING: AGAIN=1, HARD=3, GOOD=4, EASY=5).
  */
 function calculateSm2(current, quality) {
-  const q = Math.max(0, Math.min(5, Math.round(quality)));
-  let repetition = Number(current.repetition) || 0;
-  let interval = Number(current.interval) || 0;
-  let easeFactor = Number(current.easeFactor) || DEFAULT_SM2.easeFactor;
+  const parsedQ = Number(quality);
+  const q = isFinite(parsedQ) ? Math.max(0, Math.min(5, Math.round(parsedQ))) : 1;
+  let repetition = Math.max(0, Math.floor(Number(current && current.repetition) || 0));
+  const previousInterval = Math.max(0, Math.round(Number(current && current.interval) || 0));
+  const parsedEf = Number(current && current.easeFactor);
+  let easeFactor =
+    isFinite(parsedEf) && parsedEf > 0
+      ? Math.max(1.3, parsedEf)
+      : DEFAULT_SM2.easeFactor;
+  let interval;
 
   if (q < 3) {
     repetition = 0;
     interval = 1;
   } else {
+    const delta = 0.1 - (5 - q) * (0.08 + (5 - q) * 0.02);
+    easeFactor = Math.round(Math.max(1.3, easeFactor + delta) * 100) / 100;
+
     if (repetition === 0) {
-      interval = 1;
-    } else if (repetition === 1) {
-      interval = 6;
+      interval = q >= 5 ? 4 : q >= 4 ? 2 : 1;
+    } else if (repetition === 1 && previousInterval <= 2) {
+      interval = q >= 5 ? 8 : q >= 4 ? 6 : 4;
     } else {
-      interval = Math.round(interval * easeFactor);
+      const safeInterval = Math.max(1, previousInterval);
+      const hardInterval = Math.max(safeInterval + 1, Math.round(safeInterval * 1.2));
+      const goodInterval = Math.max(hardInterval + 1, Math.round(safeInterval * easeFactor));
+      if (q < 4) {
+        interval = hardInterval;
+      } else if (q < 5) {
+        interval = goodInterval;
+      } else {
+        interval = Math.max(
+          goodInterval + 1,
+          Math.round(safeInterval * easeFactor * 1.3),
+        );
+      }
     }
     repetition += 1;
-  }
-
-  easeFactor = easeFactor + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02));
-  if (easeFactor < 1.3) {
-    easeFactor = 1.3;
   }
 
   const nextDate = new Date();
@@ -112,7 +129,7 @@ function calculateSm2(current, quality) {
   return {
     repetition: repetition,
     interval: interval,
-    easeFactor: Math.round(easeFactor * 100) / 100,
+    easeFactor: easeFactor,
     nextReviewDate: formatDateOnly(nextDate),
   };
 }

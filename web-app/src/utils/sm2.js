@@ -52,6 +52,8 @@ export const REVIEW_OPTIONS = [
 
 const DEFAULT_EASE_FACTOR = 2.5;
 const MIN_EASE_FACTOR = 1.3;
+const HARD_INTERVAL_MULTIPLIER = 1.2;
+const EASY_INTERVAL_BONUS = 1.3;
 
 /**
  * Format a Date object into local calendar YYYY-MM-DD (no UTC drift).
@@ -78,37 +80,77 @@ export function isWordDue(word, now = new Date()) {
   return String(word.nextReviewDate).slice(0, 10) <= getTodayDateString(now);
 }
 
+function normalizeQuality(quality) {
+  const parsed = Number(quality);
+  if (!Number.isFinite(parsed)) return RATING.AGAIN;
+  return Math.max(0, Math.min(5, Math.round(parsed)));
+}
+
+function normalizeEaseFactor(rawEaseFactor) {
+  const parsed = Number(rawEaseFactor);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_EASE_FACTOR;
+  }
+  return Math.max(MIN_EASE_FACTOR, parsed);
+}
+
+function computeNextEaseFactor(easeFactor, q) {
+  const delta = 0.1 - (5 - q) * (0.08 + (5 - q) * 0.02);
+  const next = Math.max(MIN_EASE_FACTOR, easeFactor + delta);
+  return Math.round(next * 100) / 100;
+}
+
+function computePassingInterval(repetition, previousInterval, nextEaseFactor, q) {
+  if (repetition === 0) {
+    if (q >= RATING.EASY) return 4;
+    if (q >= RATING.GOOD) return 2;
+    return 1;
+  }
+
+  if (repetition === 1 && previousInterval <= 2) {
+    if (q >= RATING.EASY) return 8;
+    if (q >= RATING.GOOD) return 6;
+    return 4;
+  }
+
+  const safeInterval = Math.max(1, previousInterval);
+  const hardInterval = Math.max(
+    safeInterval + 1,
+    Math.round(safeInterval * HARD_INTERVAL_MULTIPLIER)
+  );
+  if (q < RATING.GOOD) return hardInterval;
+
+  const goodInterval = Math.max(
+    hardInterval + 1,
+    Math.round(safeInterval * nextEaseFactor)
+  );
+  if (q < RATING.EASY) return goodInterval;
+
+  return Math.max(
+    goodInterval + 1,
+    Math.round(safeInterval * nextEaseFactor * EASY_INTERVAL_BONUS)
+  );
+}
+
 /**
- * Calculate the next SM-2 state for a card given a quality score (1, 3, 4, or 5).
+ * Calculate the next SM-2 state for a card given a quality score from RATING (1, 3, 4, or 5).
  */
 export function calculateSM2(card, quality, now = new Date()) {
-  const q = Number(quality);
-  let repetition = Number(card?.repetition) || 0;
-  let interval = Number(card?.interval) || 0;
-  let easeFactor =
-    card?.easeFactor !== undefined && card?.easeFactor !== null && card?.easeFactor !== ''
-      ? Number(card.easeFactor)
-      : DEFAULT_EASE_FACTOR;
+  const q = normalizeQuality(quality);
+  let repetition = Math.max(0, Math.floor(Number(card?.repetition) || 0));
+  const previousInterval = Math.max(0, Math.round(Number(card?.interval) || 0));
+  let easeFactor = normalizeEaseFactor(card?.easeFactor);
+  let interval;
 
-  if (q < 3) {
+  if (q < RATING.HARD) {
+    // Reset repetition & interval on lapse without penalizing easeFactor (prevents ease hell on requeue)
     repetition = 0;
     interval = 1;
   } else {
-    if (repetition === 0) {
-      interval = 1;
-    } else if (repetition === 1) {
-      interval = 6;
-    } else {
-      interval = Math.round(interval * easeFactor);
-    }
+    easeFactor = computeNextEaseFactor(easeFactor, q);
+    interval = computePassingInterval(repetition, previousInterval, easeFactor, q);
     repetition += 1;
   }
-
-  easeFactor = easeFactor + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02));
-  if (easeFactor < MIN_EASE_FACTOR) {
-    easeFactor = MIN_EASE_FACTOR;
-  }
-  easeFactor = Math.round(easeFactor * 100) / 100;
 
   const nextDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + interval);
   const nextReview = formatDateYYYYMMDD(nextDate);
