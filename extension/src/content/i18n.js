@@ -8,7 +8,7 @@ export const CONTENT_COPY = {
     duplicate: (w) => `Từ "${w}" đã tồn tại trong sổ từ.`,
     saved: (w, m) => `Đã lưu "${w}"${m}`,
     missingUrl:
-      'Chưa cấu hình GAS_WEB_APP_URL. Hãy mở cài đặt trong popup NoteWords để nhập link.',
+      'Chưa kết nối sổ từ vựng. Hãy mở popup NoteWords để dán đường dẫn Web App của bạn.',
     unauthorized:
       'Chưa đăng nhập Google hoặc phiên đã hết hạn. Hãy mở popup NoteWords để đăng nhập.',
     saveFailed: 'Không thể lưu từ. Vui lòng thử lại.',
@@ -23,7 +23,7 @@ export const CONTENT_COPY = {
     duplicate: (w) => `"${w}" is already in your vocabulary list.`,
     saved: (w, m) => `Saved "${w}"${m}`,
     missingUrl:
-      'GAS_WEB_APP_URL is not set. Open NoteWords popup settings to add your link.',
+      'Vocabulary sheet not connected yet. Open the NoteWords popup to paste your Web App URL.',
     unauthorized:
       'Not signed in to Google or session expired. Open the NoteWords popup to sign in.',
     saveFailed: 'Failed to save word. Please try again.',

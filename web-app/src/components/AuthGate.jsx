@@ -10,25 +10,8 @@ import {
 } from 'lucide-react';
 import GoogleSignInButton from './GoogleSignInButton';
 import { hasAuthToken } from '../utils/auth';
+import { getGasUrlValidationMessage } from '../utils/gasUrl';
 import { getTranslations } from '../utils/i18n';
-
-const GAS_EXEC_PATTERN =
-  /^https:\/\/script\.google\.com\/macros\/(u\/\d+\/)?s\/[^/]+\/exec(\?.*)?$/i;
-
-function getGasUrlValidationMessage(raw, settingsT) {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed) return settingsT.gasUrlErr;
-  if (/docs\.google\.com\/spreadsheets/i.test(trimmed)) {
-    return settingsT.gasUrlSheetsHint;
-  }
-  if (/\/dev(\?.*)?$/i.test(trimmed)) {
-    return settingsT.gasUrlDevHint;
-  }
-  if (!GAS_EXEC_PATTERN.test(trimmed)) {
-    return settingsT.gasUrlPatternHint;
-  }
-  return '';
-}
 
 export default function AuthGate({
   authSession = null,

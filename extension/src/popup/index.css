@@ -1,7 +1,57 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-serif: "Source Serif 4", ui-serif, Georgia, Cambria, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 :root {
-  accent-color: #2563eb;
+  --nw-bg: #faf8f4;
+  --nw-surface: #ffffff;
+  --nw-surface-muted: #f3efe8;
+  --nw-border: #e5dfd5;
+  --nw-ink: #1c1917;
+  --nw-ink-muted: #57534e;
+  --nw-accent: #1d4ed8;
+  accent-color: var(--nw-accent);
+  caret-color: var(--nw-accent);
+  color-scheme: light;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--nw-bg);
+  color: var(--nw-ink);
+}
+
+::selection {
+  background-color: rgba(251, 191, 36, 0.35);
+  color: #1c1917;
+}
+
+.nw-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.nw-headword {
+  font-family: var(--font-serif);
+  letter-spacing: -0.02em;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #f3efe8;
+}
+::-webkit-scrollbar-thumb {
+  background: #d6cfc2;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #a8a29e;
 }
 
 .validated-input:user-invalid {
@@ -10,7 +60,7 @@
 }
 
 .validated-input:user-valid {
-  border-color: #2563eb;
+  border-color: #1d4ed8;
 }
 
 .validated-input + .field-error-msg {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isSpeechSupported, speakWord, stopSpeaking } from '../utils/speech';
 import { getPopupTranslations } from './i18n';
+import { getGasUrlValidationMessage } from './gasUrl';
 import {
   CACHE_TTL_MS,
   DEFAULT_SHEET_LANG,
@@ -91,8 +92,10 @@ export default function Popup() {
         });
         setDueWords(result.words);
         setLastUpdatedAt(result.updatedAt);
+        return true;
       } catch (err) {
         setWordsError(copy.fetchErr(err?.message || 'Network error'));
+        return false;
       } finally {
         setLoadingWords(false);
       }
@@ -218,11 +221,13 @@ export default function Popup() {
     setErrorMsg('');
     setWordsError('');
     setSigningIn(true);
+    const copy = getPopupTranslations(uiLangRef.current);
     try {
       const res = await signInGoogleExtension();
       if (!res?.ok) {
-        setErrorMsg(res?.error || 'Sign-in failed');
-        setWordsError(res?.error || 'Sign-in failed');
+        const msg = res?.error || copy.signInFailed;
+        setErrorMsg(msg);
+        setWordsError(msg);
         return;
       }
       setAuthSession(res.session || null);
@@ -232,7 +237,9 @@ export default function Popup() {
         await fetchDueWords(nextGasUrl, sheetLang, uiLang, { force: true });
       }
     } catch (err) {
-      setErrorMsg(err?.message || 'Sign-in failed');
+      const msg = err?.message || copy.signInFailed;
+      setErrorMsg(msg);
+      setWordsError(msg);
     } finally {
       setSigningIn(false);
     }
@@ -254,12 +261,14 @@ export default function Popup() {
     setStatusMsg('');
 
     const trimmedGas = normalizeGasUrl(gasUrl);
+    const validationMsg = getGasUrlValidationMessage(trimmedGas, t);
 
-    if (!trimmedGas) {
+    if (validationMsg) {
       setGasInvalid(true);
-      setErrorMsg(t.gasRequired);
+      setErrorMsg(validationMsg);
       return;
     }
+    setGasInvalid(false);
 
     try {
       await saveSyncSettings({
@@ -274,17 +283,22 @@ export default function Popup() {
       });
       setGasUrl(trimmedGas);
       setStatusMsg(t.savedSuccess);
+      let fetchOk = true;
       if (authSession?.sessionToken || authSession?.idToken) {
-        await fetchDueWords(trimmedGas, sheetLang, uiLang, { force: true });
+        fetchOk = await fetchDueWords(trimmedGas, sheetLang, uiLang, {
+          force: true,
+        });
       }
-      if (saveRedirectTimerRef.current !== null) {
-        clearTimeout(saveRedirectTimerRef.current);
+      if (fetchOk) {
+        if (saveRedirectTimerRef.current !== null) {
+          clearTimeout(saveRedirectTimerRef.current);
+        }
+        saveRedirectTimerRef.current = setTimeout(() => {
+          saveRedirectTimerRef.current = null;
+          setStatusMsg('');
+          setView('words');
+        }, 900);
       }
-      saveRedirectTimerRef.current = setTimeout(() => {
-        saveRedirectTimerRef.current = null;
-        setStatusMsg('');
-        setView('words');
-      }, 900);
     } catch (err) {
       setErrorMsg(t.saveSettingsErr(err.message));
     }
@@ -297,7 +311,7 @@ export default function Popup() {
   const isReady = isAuthenticated && isConfigured;
 
   return (
-    <div className="w-[380px] bg-slate-50 text-slate-900">
+    <div className="w-[380px] bg-[#FAF8F4] text-stone-900">
       <PopupHeader
         view={view}
         uiLang={uiLang}

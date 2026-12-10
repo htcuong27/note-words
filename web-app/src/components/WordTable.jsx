@@ -304,7 +304,7 @@ export default function WordTable({
 
   if (words.length === 0) {
     return (
-      <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+      <div className="rounded-2xl border border-stone-200 bg-white p-10 text-center text-sm text-stone-600">
         {t.empty}
       </div>
     );
@@ -317,7 +317,7 @@ export default function WordTable({
       tabIndex={0}
       role="region"
       aria-labelledby="word-table-caption"
-      className="word-table-wrapper rounded-2xl border border-slate-200 bg-white shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+      className="word-table-wrapper rounded-2xl border border-stone-200 bg-white shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
     >
       <table className="word-table text-left text-sm">
         <caption id="word-table-caption" className="sr-only">
@@ -325,30 +325,30 @@ export default function WordTable({
         </caption>
         <thead
           ref={theadRef}
-          className="bg-blue-50/60 text-xs font-semibold uppercase tracking-wide text-blue-900/75"
+          className="bg-[#F6F2EA] text-xs font-semibold uppercase tracking-wide text-stone-700"
         >
           <tr>
-            <th scope="col" className="word-col-word border-b border-blue-100 px-4 py-3">
+            <th scope="col" className="word-col-word border-b border-stone-200 px-4 py-3">
               {t.colWord}
             </th>
-            <th scope="col" className="word-col-meaning border-b border-blue-100 px-4 py-3">
+            <th scope="col" className="word-col-meaning border-b border-stone-200 px-4 py-3">
               {t.colMeaning}
             </th>
-            <th scope="col" className="word-col-context border-b border-blue-100 px-4 py-3">
+            <th scope="col" className="word-col-context border-b border-stone-200 px-4 py-3">
               {t.colContext}
             </th>
-            <th scope="col" className="word-col-next border-b border-blue-100 px-4 py-3">
+            <th scope="col" className="word-col-next border-b border-stone-200 px-4 py-3">
               {t.colNext}
             </th>
             <th
               scope="col"
-              className="word-col-actions border-b border-blue-100 px-4 py-3 text-right"
+              className="word-col-actions border-b border-stone-200 px-4 py-3 text-right"
             >
               {t.colActions}
             </th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-100">
+        <tbody className="divide-y divide-stone-100">
           {topSpacerHeight > 0 && (
             <tr aria-hidden="true" className="word-table-spacer">
               <td

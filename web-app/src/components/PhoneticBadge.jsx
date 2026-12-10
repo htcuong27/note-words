@@ -153,7 +153,7 @@ const PhoneticBadge = memo(function PhoneticBadge({
     >
       <span
         title={t.ipaTitle}
-        className={`font-sans font-normal tracking-normal text-slate-600 ${ipaTextClass}`}
+        className={`font-sans font-normal tracking-normal text-stone-600 ${ipaTextClass}`}
       >
         {tokens.map((tok, idx) => {
           if (tok.type === 'primary') {
@@ -168,7 +168,7 @@ const PhoneticBadge = memo(function PhoneticBadge({
           }
           if (tok.type === 'secondary') {
             return (
-              <span key={idx} className="font-semibold text-amber-600">
+              <span key={idx} className="font-semibold text-amber-800">
                 {tok.text}
               </span>
             );

@@ -50,13 +50,13 @@ const PopupPhonetic = memo(function PopupPhonetic({
 
   return (
     <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-      <span className="text-[11px] text-slate-500">
+      <span className="text-xs text-stone-600">
         {tokens.map((tok, idx) => {
           if (tok.type === 'primary') {
             return (
               <span
                 key={idx}
-                className="rounded bg-rose-50 px-0.5 font-bold text-rose-600"
+                className="rounded bg-rose-50 px-0.5 font-bold text-rose-700"
               >
                 {tok.text}
               </span>
@@ -64,7 +64,7 @@ const PopupPhonetic = memo(function PopupPhonetic({
           }
           if (tok.type === 'secondary') {
             return (
-              <span key={idx} className="font-semibold text-amber-600">
+              <span key={idx} className="font-semibold text-amber-800">
                 {tok.text}
               </span>
             );
@@ -73,7 +73,7 @@ const PopupPhonetic = memo(function PopupPhonetic({
         })}
       </span>
       {analysis.primaryStressSyllable && (
-        <span className="rounded-full bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 ring-1 ring-inset ring-rose-200/80">
+        <span className="rounded-full bg-rose-50 px-1.5 py-0.5 text-[11px] font-semibold text-rose-700 ring-1 ring-inset ring-rose-200/80">
           {stressBadge(analysis.primaryStressSyllable)}
         </span>
       )}

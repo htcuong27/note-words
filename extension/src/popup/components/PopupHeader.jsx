@@ -9,19 +9,19 @@ export default function PopupHeader({
   onToggleSettings,
 }) {
   return (
-    <header className="border-b border-blue-100 bg-gradient-to-r from-blue-600 to-blue-700 px-4 py-3 text-white shadow-xs">
+    <header className="sticky top-0 z-20 border-b border-stone-200/90 bg-[#FAF8F4]/95 px-4 py-3 backdrop-blur-md">
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2.5">
           <img
             src="/icons/icon48.png"
             alt="NoteWords"
-            className="h-8 w-8 shrink-0 rounded-xl shadow-xs ring-1 ring-white/30"
+            className="h-8 w-8 shrink-0 rounded-xl shadow-xs"
           />
           <div className="min-w-0">
-            <h1 className="truncate text-sm font-bold tracking-tight text-white">
+            <span className="nw-headword block truncate text-base font-bold text-stone-900">
               NoteWords
-            </h1>
-            <p className="truncate text-[11px] text-blue-100">{t.subtitle}</p>
+            </span>
+            <p className="truncate text-xs text-stone-600">{t.subtitle}</p>
           </div>
         </div>
 
@@ -29,16 +29,16 @@ export default function PopupHeader({
           <div
             role="group"
             aria-label={t.langGroupAria}
-            className="inline-flex rounded-lg bg-blue-800/60 p-0.5 ring-1 ring-white/15"
+            className="inline-flex rounded-xl border border-stone-200 bg-stone-100/90 p-0.5"
           >
             <button
               type="button"
               onClick={() => onChangeUiLang('vi')}
               aria-pressed={uiLang === 'vi'}
-              className={`rounded-md px-2 py-1 text-[11px] font-bold transition-colors focus-visible:outline-2 focus-visible:outline-white ${
+              className={`cursor-pointer rounded-lg px-2 py-1 text-[11px] font-bold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
                 uiLang === 'vi'
-                  ? 'nw-active-pill bg-white text-blue-700 shadow-2xs'
-                  : 'text-blue-100 hover:text-white'
+                  ? 'nw-active-pill bg-blue-700 text-white shadow-2xs'
+                  : 'text-stone-700 hover:bg-stone-200/70'
               }`}
             >
               VI
@@ -47,10 +47,10 @@ export default function PopupHeader({
               type="button"
               onClick={() => onChangeUiLang('en')}
               aria-pressed={uiLang === 'en'}
-              className={`rounded-md px-2 py-1 text-[11px] font-bold transition-colors focus-visible:outline-2 focus-visible:outline-white ${
+              className={`cursor-pointer rounded-lg px-2 py-1 text-[11px] font-bold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
                 uiLang === 'en'
-                  ? 'nw-active-pill bg-white text-blue-700 shadow-2xs'
-                  : 'text-blue-100 hover:text-white'
+                  ? 'nw-active-pill bg-blue-700 text-white shadow-2xs'
+                  : 'text-stone-700 hover:bg-stone-200/70'
               }`}
             >
               EN
@@ -65,10 +65,10 @@ export default function PopupHeader({
                 view === 'settings' ? t.backToWords : t.openSettingsAria
               }
               title={view === 'settings' ? t.backToWords : t.openSettingsAria}
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-white ${
+              className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
                 view === 'settings'
-                  ? 'bg-white text-blue-700 shadow-2xs'
-                  : 'bg-blue-800/50 text-blue-50 ring-1 ring-white/15 hover:bg-blue-800/80'
+                  ? 'border-blue-700 bg-blue-700 text-white shadow-2xs'
+                  : 'border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900'
               }`}
             >
               <Settings className="h-4 w-4" aria-hidden="true" />

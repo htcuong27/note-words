@@ -273,7 +273,7 @@ export default function VocabularyListPage({
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative flex-1 sm:max-w-md">
             <Search
-              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400"
+              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-stone-500"
               aria-hidden="true"
             />
             <input
@@ -282,23 +282,23 @@ export default function VocabularyListPage({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t.searchPlaceholder}
               aria-label={t.searchAria}
-              className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pr-3 pl-9 text-sm text-slate-900 shadow-2xs placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+              className="w-full rounded-xl border border-stone-200 bg-white py-2.5 pr-3 pl-9 text-sm text-stone-900 shadow-2xs placeholder:text-stone-500 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
             />
           </div>
 
           <div
             role="group"
             aria-label={t.filterGroupAria}
-            className="inline-flex self-start rounded-xl border border-slate-200 bg-white p-0.5 shadow-2xs"
+            className="inline-flex self-start rounded-xl border border-stone-200 bg-white p-0.5 shadow-2xs"
           >
             <button
               type="button"
               onClick={() => setFilterMode('all')}
               aria-pressed={filterMode === 'all'}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-600 ${
+              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
                 filterMode === 'all'
-                  ? 'bg-blue-600 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-blue-700 text-white shadow-2xs'
+                  : 'text-stone-700 hover:text-stone-900'
               }`}
             >
               {t.filterAll(words.length)}
@@ -307,10 +307,10 @@ export default function VocabularyListPage({
               type="button"
               onClick={() => setFilterMode('due')}
               aria-pressed={filterMode === 'due'}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-600 ${
+              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
                 filterMode === 'due'
-                  ? 'bg-blue-600 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-blue-700 text-white shadow-2xs'
+                  : 'text-stone-700 hover:text-stone-900'
               }`}
             >
               {t.filterDue(dueCount)}
@@ -330,12 +330,12 @@ export default function VocabularyListPage({
       )}
 
       {!apiUrl ? (
-        <div className="rounded-2xl border border-dashed border-blue-200 bg-white p-10 text-center">
-          <p className="text-sm font-medium text-slate-700">{t.noApiPrompt}</p>
+        <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-10 text-center">
+          <p className="text-sm font-medium text-stone-700">{t.noApiPrompt}</p>
           <button
             type="button"
             onClick={onOpenSettings}
-            className="mt-4 inline-flex items-center rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700"
+            className="mt-4 inline-flex cursor-pointer items-center rounded-xl bg-blue-700 px-4 py-2 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
             {t.openSettings}
           </button>
