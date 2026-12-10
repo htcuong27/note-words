@@ -3,13 +3,13 @@ import { getTranslations } from '../utils/i18n';
 
 const BUTTON_STYLES = {
   again:
-    'border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100 hover:border-rose-300 focus-visible:outline-rose-600',
+    'border-rose-200 bg-rose-50 text-rose-900 hover:bg-rose-100 hover:border-rose-300 focus-visible:outline-rose-700',
   hard:
-    'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100 hover:border-amber-300 focus-visible:outline-amber-600',
+    'border-amber-200 bg-amber-50 text-amber-950 hover:bg-amber-100 hover:border-amber-300 focus-visible:outline-amber-700',
   good:
-    'border-blue-200 bg-blue-50 text-blue-900 hover:bg-blue-100 hover:border-blue-300 focus-visible:outline-blue-600',
+    'border-blue-200 bg-blue-50 text-blue-950 hover:bg-blue-100 hover:border-blue-300 focus-visible:outline-blue-700',
   easy:
-    'border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-100 hover:border-sky-300 focus-visible:outline-sky-600',
+    'border-emerald-200 bg-emerald-50 text-emerald-950 hover:bg-emerald-100 hover:border-emerald-300 focus-visible:outline-emerald-700',
 };
 
 export default function ReviewControls({
@@ -18,6 +18,7 @@ export default function ReviewControls({
   stage,
   onFlip,
   onStartPractice,
+  onSkipToRate,
   onRate,
   uiLang = 'vi',
 }) {
@@ -30,19 +31,20 @@ export default function ReviewControls({
         <div className="flex justify-center">
           <button
             type="button"
-            onMouseDown={(e) => e.preventDefault()}
             onClick={onFlip}
-            className="inline-flex w-full max-w-sm items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            className="inline-flex w-full max-w-sm cursor-pointer items-center justify-center gap-2 rounded-xl bg-blue-700 px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
             <span>{t.showAnswer}</span>
-            <kbd className="rounded bg-blue-500/80 px-1.5 py-0.5 font-mono text-xs text-blue-50">
+            <kbd className="rounded bg-blue-600/90 px-1.5 py-0.5 font-mono text-xs text-blue-50">
               Space
             </kbd>
           </button>
         </div>
-        <p className="text-center text-xs text-slate-400">
-          {t.shortcutsLabel} <kbd className="font-mono text-slate-600">Space</kbd>{' '}
-          {t.frontFlipHint} · <kbd className="font-mono text-slate-600">P</kbd>{' '}
+        <p className="text-center text-xs text-stone-600">
+          {t.shortcutsLabel}{' '}
+          <kbd className="font-mono font-medium text-stone-800">Space</kbd>{' '}
+          {t.frontFlipHint} ·{' '}
+          <kbd className="font-mono font-medium text-stone-800">P</kbd>{' '}
           {t.pronounceLabel}
         </p>
       </div>
@@ -52,23 +54,34 @@ export default function ReviewControls({
   if (activeStage === 'back') {
     return (
       <div className="space-y-2.5">
-        <div className="flex justify-center">
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
           <button
             type="button"
-            onMouseDown={(e) => e.preventDefault()}
             onClick={onStartPractice}
-            className="inline-flex w-full max-w-sm items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            className="inline-flex min-w-[200px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-blue-700 px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:max-w-xs"
           >
             <span>{t.startPractice}</span>
-            <kbd className="rounded bg-blue-500/80 px-1.5 py-0.5 font-mono text-xs text-blue-50">
+            <kbd className="rounded bg-blue-600/90 px-1.5 py-0.5 font-mono text-xs text-blue-50">
               Enter
             </kbd>
           </button>
+          {onSkipToRate && (
+            <button
+              type="button"
+              onClick={onSkipToRate}
+              className="inline-flex cursor-pointer items-center justify-center rounded-xl border border-stone-300 bg-white px-5 py-3.5 text-sm font-semibold text-stone-800 shadow-2xs transition-colors hover:border-stone-400 hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            >
+              {t.rateNow}
+            </button>
+          )}
         </div>
-        <p className="text-center text-xs text-slate-400">
-          {t.shortcutsLabel} <kbd className="font-mono text-slate-600">Space</kbd>{' '}
-          {t.backFlipHint} · <kbd className="font-mono text-slate-600">P</kbd>{' '}
-          {t.pronounceLabel} · <kbd className="font-mono text-slate-600">Enter</kbd>{' '}
+        <p className="text-center text-xs text-stone-600">
+          {t.shortcutsLabel}{' '}
+          <kbd className="font-mono font-medium text-stone-800">Space</kbd>{' '}
+          {t.backFlipHint} ·{' '}
+          <kbd className="font-mono font-medium text-stone-800">P</kbd>{' '}
+          {t.pronounceLabel} ·{' '}
+          <kbd className="font-mono font-medium text-stone-800">Enter</kbd>{' '}
           {t.startPractice}
         </p>
       </div>
@@ -81,34 +94,33 @@ export default function ReviewControls({
     <div className="space-y-2.5">
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
         {REVIEW_OPTIONS.map((opt) => {
-          const subLabel = uiLang === 'en' ? opt.enSubLabel : opt.viLabel;
+          const primaryLabel = uiLang === 'en' ? opt.label : opt.viLabel;
+          const secondaryLabel = uiLang === 'en' ? opt.enSubLabel : opt.label;
           return (
             <button
               key={opt.key}
               type="button"
-              onMouseDown={(e) => e.preventDefault()}
               onClick={() => onRate(opt.quality)}
-              className={`group flex flex-col items-center justify-center rounded-xl border px-3 py-3 transition-all active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 ${BUTTON_STYLES[opt.key]}`}
+              className={`group flex cursor-pointer flex-col items-center justify-center rounded-xl border px-3 py-3 transition-all active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 ${BUTTON_STYLES[opt.key]}`}
             >
               <div className="flex items-center gap-1.5">
-                <span className="text-sm font-bold">{opt.label}</span>
-                <kbd className="rounded bg-white/75 px-1.5 py-0.5 font-mono text-[11px] font-semibold opacity-80">
+                <span className="text-sm font-bold">{primaryLabel}</span>
+                <kbd className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[11px] font-semibold">
                   {opt.shortcut}
                 </kbd>
               </div>
-              <span className="mt-1 text-xs opacity-85">
-                {subLabel} · {previews[opt.quality]}
+              <span className="nw-tabular mt-1 text-xs opacity-90">
+                {secondaryLabel} · {previews[opt.quality]}
               </span>
             </button>
           );
         })}
       </div>
-      <p className="text-center text-xs text-slate-400">
-        {t.shortcutsLabel} <kbd className="font-mono text-slate-600">1</kbd> Again ·{' '}
-        <kbd className="font-mono text-slate-600">2</kbd> Hard ·{' '}
-        <kbd className="font-mono text-slate-600">3</kbd> Good ·{' '}
-        <kbd className="font-mono text-slate-600">4</kbd> Easy ·{' '}
-        <kbd className="font-mono text-slate-600">P</kbd> {t.pronounceLabel}
+      <p className="text-center text-xs text-stone-600">
+        {t.shortcutsLabel}{' '}
+        <span className="font-mono text-stone-800">{t.rateShortcuts}</span> ·{' '}
+        <kbd className="font-mono font-medium text-stone-800">P</kbd>{' '}
+        {t.pronounceLabel}
       </p>
     </div>
   );

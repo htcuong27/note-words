@@ -5,14 +5,17 @@ export const UI_LANGUAGES = [
 
 export const I18N = {
   vi: {
+    app: {
+      loadingView: 'Đang tải trang…',
+    },
     nav: {
-      brandSub: 'Ôn tập SRS thông minh',
+      brandSub: 'Sổ từ vựng thông minh',
       mainNavAria: 'Điều hướng chính',
       review: 'Ôn tập',
       list: 'Danh sách từ',
       settings: 'Cài đặt',
       langGroupAria: 'Chọn ngôn ngữ hiển thị',
-      sheetBadgeTitle: 'Sheet từ vựng đang học',
+      sheetBadgeTitle: 'Bảng từ vựng đang học',
     },
     banner: {
       missingUrlPrefix: 'Chưa cấu hình ',
@@ -57,6 +60,12 @@ export const I18N = {
       practicePassed: 'Đã điền từ chính xác! Chọn mức độ ghi nhớ bên dưới.',
       practicePassedWithRetries: (n) =>
         `Chính xác sau ${n} lần thử lại! Chọn mức độ ghi nhớ bên dưới.`,
+      progressAria: 'Tiến độ phiên ôn tập',
+      spellingDrillLabel: 'Luyện chính tả',
+      spellingDrillOnTitle: 'Đang bật vòng điền chữ trước khi chấm điểm',
+      spellingDrillOffTitle: 'Đang tắt vòng điền chữ — lật thẻ để chấm điểm ngay',
+      undoBtn: 'Hoàn tác',
+      ratedUndoNotice: (w) => `Đã lưu đánh giá cho "${w}".`,
     },
     fillPractice: {
       badge: 'Vòng điền từ',
@@ -103,10 +112,12 @@ export const I18N = {
     controls: {
       showAnswer: 'Hiển thị đáp án',
       startPractice: 'Điền từ để ghi nhớ',
+      rateNow: 'Đánh giá ngay',
       frontFlipHint: 'Lật thẻ',
       backFlipHint: 'Lật lại',
       shortcutsLabel: 'Phím tắt:',
       pronounceLabel: 'Phát âm',
+      rateShortcuts: '1 Quên · 2 Khó · 3 Tốt · 4 Dễ',
     },
     list: {
       title: 'Danh sách từ vựng',
@@ -127,6 +138,8 @@ export const I18N = {
       openSettings: 'Mở trang Cài đặt',
       loadingAll: 'Đang tải toàn bộ từ vựng…',
       retry: 'Thử lại',
+      deletedUndoNotice: (w) => `Đã xóa "${w}" khỏi danh sách.`,
+      undoBtn: 'Hoàn tác',
     },
     table: {
       empty: 'Không tìm thấy từ vựng nào phù hợp.',
@@ -158,10 +171,16 @@ export const I18N = {
       subtitle:
         'Cấu hình ngôn ngữ giao diện, đường dẫn Google Apps Script Web App và bảng từ vựng.',
       uiLangLabel: 'Ngôn ngữ giao diện',
-      uiLangHint: 'Chuyển đổi ngôn ngữ hiển thị giữa Tiếng Việt và Tiếng Anh.',
-      gasUrlLabel: 'Google Apps Script Web App URL (GAS_WEB_APP_URL)',
+      uiLangHint: 'Áp dụng ngay lập tức cho toàn bộ ứng dụng.',
+      gasUrlLabel: 'Đường dẫn kết nối sổ từ vựng (Web App URL)',
       formatPrefix: 'Định dạng:',
       gasUrlErr: 'Vui lòng nhập URL hợp lệ bắt đầu bằng https://',
+      gasUrlSheetsHint:
+        'Đây là đường dẫn trang Google Sheets. Hãy dán đường dẫn Web App (script.google.com/macros/s/.../exec) đã triển khai từ Apps Script.',
+      gasUrlDevHint:
+        'Đường dẫn đang kết thúc bằng /dev (bản thử nghiệm). Hãy dùng đường dẫn kết thúc bằng /exec.',
+      gasUrlPatternHint:
+        'Đường dẫn cần có dạng https://script.google.com/macros/s/.../exec',
       sheetLangLabel: 'Bảng từ vựng đang học (Google Sheet Tab)',
       sheetLangHint:
         'Mặc định lưu và ôn tập trên tab English (sẵn sàng mở rộng đa ngôn ngữ).',
@@ -184,30 +203,44 @@ export const I18N = {
       signInBeforeTest: 'Vui lòng đăng nhập Google trước khi kiểm tra kết nối.',
     },
     auth: {
-      stepSignIn: 'Đăng nhập Google',
-      stepGasUrl: 'Link Apps Script',
-      gateTitle: 'Đăng nhập bằng Google để bắt đầu',
+      stepSignIn: 'Đăng nhập',
+      stepGasUrl: 'Kết nối sổ từ',
+      gateTitle: 'Đăng nhập bằng Google để mở sổ từ của bạn',
       gateDesc:
-        'Mỗi tài khoản Google có sổ từ vựng và tiến độ ôn tập SM-2 hoàn toàn độc lập.',
-      setupGasTitle: 'Kết nối Google Apps Script',
+        'Lưu từ vựng theo ngữ cảnh, luyện phát âm IPA và ôn tập lặp lại ngắt quãng trên Google Sheets riêng của bạn.',
+      valueHighlights: [
+        'Lưu từ kèm câu ngữ cảnh thực tế từ bất kỳ trang web nào',
+        'Hiển thị trọng âm IPA trực quan và luyện điền chữ chủ động',
+        'Dữ liệu lưu hoàn toàn trên Google Sheets cá nhân của bạn',
+      ],
+      setupGasTitle: 'Kết nối sổ từ vựng Google Sheets',
       setupGasDesc:
-        'Nhập đường dẫn Web App Google Apps Script để hoàn tất thiết lập và bắt đầu ôn tập.',
+        'Dán đường dẫn Web App từ Apps Script của bạn để đồng bộ dữ liệu và bắt đầu ôn tập.',
+      setupGuideToggle: 'Hướng dẫn lấy đường dẫn Web App (3 bước)',
+      setupGuideSteps: [
+        'Mở file Google Sheets sổ từ vựng của bạn, chọn Tiện ích mở rộng → Apps Script.',
+        'Nhấn Triển khai (Deploy) → Tùy chọn triển khai mới → chọn loại Ứng dụng web (Web app).',
+        'Sao chép URL kết thúc bằng /exec và dán vào ô bên trên.',
+      ],
       missingEnvClientId:
         'Ứng dụng chưa được cấu hình biến môi trường VITE_GOOGLE_CLIENT_ID khi build.',
       loadingGoogle: 'Đang tải Google Sign-In…',
       gisLoadFailed:
         'Không thể tải Google Identity Services. Kiểm tra kết nối mạng hoặc trình chặn quảng cáo.',
       verifying: 'Đang xác thực tài khoản…',
-      connectingGas: 'Đang kết nối Google Apps Script…',
-      continueBtn: 'Kết nối & Tiếp tục',
+      connectingGas: 'Đang kết nối sổ từ vựng…',
+      continueBtn: 'Kết nối & Bắt đầu học',
       signInFailed: 'Đăng nhập Google thất bại. Vui lòng thử lại.',
       signOut: 'Đăng xuất',
       signedInAs: (email) => `Đang đăng nhập: ${email}`,
     },
   },
   en: {
+    app: {
+      loadingView: 'Loading view…',
+    },
     nav: {
-      brandSub: 'Smart SRS Flashcards',
+      brandSub: 'Personal Vocabulary Studio',
       mainNavAria: 'Main navigation',
       review: 'Review',
       list: 'Vocabulary',
@@ -257,6 +290,12 @@ export const I18N = {
       practicePassed: 'Word filled correctly! Choose your recall rating below.',
       practicePassedWithRetries: (n) =>
         `Correct after ${n} retries! Choose your recall rating below.`,
+      progressAria: 'Review session progress',
+      spellingDrillLabel: 'Spelling drill',
+      spellingDrillOnTitle: 'Spelling practice required before rating',
+      spellingDrillOffTitle: 'Fast review — rate right after flipping the card',
+      undoBtn: 'Undo',
+      ratedUndoNotice: (w) => `Saved review for "${w}".`,
     },
     fillPractice: {
       badge: 'Fill-in-the-blank',
@@ -303,10 +342,12 @@ export const I18N = {
     controls: {
       showAnswer: 'Show Answer',
       startPractice: 'Practice Spelling',
+      rateNow: 'Rate Now',
       frontFlipHint: 'Flip card',
       backFlipHint: 'Flip back',
       shortcutsLabel: 'Shortcuts:',
       pronounceLabel: 'Pronounce',
+      rateShortcuts: '1 Again · 2 Hard · 3 Good · 4 Easy',
     },
     list: {
       title: 'Vocabulary List',
@@ -327,6 +368,8 @@ export const I18N = {
       openSettings: 'Open Settings',
       loadingAll: 'Loading vocabulary list…',
       retry: 'Retry',
+      deletedUndoNotice: (w) => `Deleted "${w}" from your list.`,
+      undoBtn: 'Undo',
     },
     table: {
       empty: 'No matching vocabulary words found.',
@@ -358,10 +401,16 @@ export const I18N = {
       subtitle:
         'Configure display language, Google Apps Script Web App URL, and vocabulary sheet.',
       uiLangLabel: 'Display Language',
-      uiLangHint: 'Switch the interface between Vietnamese and English.',
-      gasUrlLabel: 'Google Apps Script Web App URL (GAS_WEB_APP_URL)',
+      uiLangHint: 'Applies immediately across the entire app.',
+      gasUrlLabel: 'Vocabulary Sheet Web App URL',
       formatPrefix: 'Format:',
       gasUrlErr: 'Please enter a valid URL starting with https://',
+      gasUrlSheetsHint:
+        'That looks like a Google Sheets URL. Please paste your deployed Apps Script Web App URL (script.google.com/macros/s/.../exec).',
+      gasUrlDevHint:
+        'This URL ends with /dev (test deployment). Please use the production URL ending with /exec.',
+      gasUrlPatternHint:
+        'URL should match https://script.google.com/macros/s/.../exec',
       sheetLangLabel: 'Active Vocabulary Sheet (Google Sheet Tab)',
       sheetLangHint:
         'Defaults to the English sheet tab (ready for multi-language expansion).',
@@ -384,22 +433,33 @@ export const I18N = {
       signInBeforeTest: 'Please sign in with Google before testing the connection.',
     },
     auth: {
-      stepSignIn: 'Google Sign-In',
-      stepGasUrl: 'Apps Script Link',
-      gateTitle: 'Sign in with Google to get started',
+      stepSignIn: 'Sign In',
+      stepGasUrl: 'Connect Sheet',
+      gateTitle: 'Sign in with Google to open your notebook',
       gateDesc:
-        'Each Google account has its own isolated vocabulary list and SM-2 review schedule.',
-      setupGasTitle: 'Connect Google Apps Script',
+        'Save words in real context, inspect IPA syllable stress, and review with smart spaced repetition backed by your own Google Sheet.',
+      valueHighlights: [
+        'Capture words with real context sentences from any webpage',
+        'Visual IPA stress cues and active fill-in-the-blank recall',
+        'Your vocabulary stays privately in your own Google Sheet',
+      ],
+      setupGasTitle: 'Connect your Google Sheets notebook',
       setupGasDesc:
-        'Enter your Google Apps Script Web App URL to finish setup and continue.',
+        'Paste your deployed Apps Script Web App URL to sync your vocabulary and start reviewing.',
+      setupGuideToggle: 'How to get your Web App URL (3 steps)',
+      setupGuideSteps: [
+        'Open your NoteWords Google Sheet and click Extensions → Apps Script.',
+        'Click Deploy → New deployment → select Web app as the type.',
+        'Copy the Web app URL ending in /exec and paste it above.',
+      ],
       missingEnvClientId:
         'This build is missing the VITE_GOOGLE_CLIENT_ID environment variable.',
       loadingGoogle: 'Loading Google Sign-In…',
       gisLoadFailed:
         'Could not load Google Identity Services. Check your network or ad blocker.',
       verifying: 'Verifying Google account…',
-      connectingGas: 'Connecting to Google Apps Script…',
-      continueBtn: 'Connect & Continue',
+      connectingGas: 'Connecting your vocabulary sheet…',
+      continueBtn: 'Connect & Start Studying',
       signInFailed: 'Google Sign-In failed. Please try again.',
       signOut: 'Sign out',
       signedInAs: (email) => `Signed in as ${email}`,

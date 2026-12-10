@@ -259,22 +259,21 @@ export default function WordFillPractice({
       {/* Meaning + Speaker */}
       <div className="mt-6 text-center">
         <div className="inline-flex items-center justify-center gap-2">
-          <h2 className="text-xl font-bold text-slate-900 sm:text-2xl">
+          <h2 className="text-xl font-bold text-stone-900 sm:text-2xl">
             {card.meaning || (
-              <span className="italic text-slate-400">{flashT.noMeaning}</span>
+              <span className="italic text-stone-600">{flashT.noMeaning}</span>
             )}
           </h2>
           {speechAvailable && (
             <button
               type="button"
-              onMouseDown={(e) => e.preventDefault()}
               onClick={handleSpeak}
               aria-label={flashT.pronounceAria(card.word)}
               title={t.pronounceTitle}
-              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+              className={`inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
                 isSpeaking
-                  ? 'border-blue-500 bg-blue-600 text-white shadow-xs'
-                  : 'border-blue-200 bg-blue-50 text-blue-600 hover:bg-blue-100 hover:text-blue-700'
+                  ? 'border-blue-600 bg-blue-700 text-white shadow-xs'
+                  : 'border-stone-200 bg-[#FAF8F4] text-blue-700 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800'
               }`}
             >
               <Volume2 className="h-4 w-4" aria-hidden="true" />
@@ -322,9 +321,8 @@ export default function WordFillPractice({
             <>
               <button
                 type="button"
-                onMouseDown={(e) => e.preventDefault()}
                 onClick={onBackToCard}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-600"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-sm font-medium text-stone-700 transition-colors hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-blue-700"
               >
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                 {t.backToCardBtn}
@@ -333,7 +331,7 @@ export default function WordFillPractice({
               <button
                 type="submit"
                 disabled={!allFilled}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Check className="h-4 w-4" aria-hidden="true" />
                 {t.checkBtn}
@@ -356,9 +354,9 @@ export default function WordFillPractice({
         </div>
 
         {speechAvailable && (
-          <p className="text-center text-xs text-slate-400">
+          <p className="text-center text-xs text-stone-600">
             {controlsT.shortcutsLabel}{' '}
-            <kbd className="font-mono text-slate-600">Alt + P</kbd>{' '}
+            <kbd className="font-mono text-stone-700">Alt + P</kbd>{' '}
             {controlsT.pronounceLabel}
           </p>
         )}

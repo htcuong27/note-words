@@ -38,6 +38,7 @@ export default function ReviewPage({
   onOpenSettings,
 }) {
   const [dueOnly, setDueOnly] = useState(true);
+  const [spellingDrill, setSpellingDrill] = useState(true);
   const [queue, setQueue] = useState([]);
   const [totalInitial, setTotalInitial] = useState(0);
   const [reviewedCount, setReviewedCount] = useState(0);
@@ -51,6 +52,10 @@ export default function ReviewPage({
   const [syncError, setSyncError] = useState('');
   const [requeuedWord, setRequeuedWord] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const [undoEntry, setUndoEntry] = useState(null);
+
+  const undoTimerRef = useRef(null);
+  const pendingUndoRef = useRef(null);
 
   const t = getTranslations(uiLang).review;
   const loadErrorRef = useRef(t.loadError);
@@ -160,14 +165,95 @@ export default function ReviewPage({
     : 0;
   const isFlipped = stage === 'back' || stage === 'rate';
 
+  const commitReviewSync = useCallback(
+    (entry) => {
+      if (!entry) return;
+      setPendingSyncs((c) => c + 1);
+      setSyncError('');
+      updateReview({
+        id: entry.card.id,
+        repetition: entry.sm2Result.repetition,
+        interval: entry.sm2Result.interval,
+        easeFactor: entry.sm2Result.easeFactor,
+        nextReviewDate: entry.sm2Result.nextReviewDate,
+        lastReviewedAt: entry.sm2Result.lastReviewedAt,
+        quality: entry.quality,
+        lang: entry.lang,
+      })
+        .then(() => {
+          syncExtensionDueWords();
+        })
+        .catch((err) => {
+          setSyncError(t.syncError(entry.card.word, err.message));
+        })
+        .finally(() => {
+          setPendingSyncs((c) => Math.max(0, c - 1));
+        });
+    },
+    [syncExtensionDueWords, t]
+  );
+
+  const flushPendingUndo = useCallback(() => {
+    if (undoTimerRef.current !== null) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    const entry = pendingUndoRef.current;
+    if (entry) {
+      pendingUndoRef.current = null;
+      setUndoEntry(null);
+      commitReviewSync(entry);
+    }
+  }, [commitReviewSync]);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) {
+        clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = null;
+      }
+      const entry = pendingUndoRef.current;
+      if (entry) {
+        pendingUndoRef.current = null;
+        updateReview({
+          id: entry.card.id,
+          repetition: entry.sm2Result.repetition,
+          interval: entry.sm2Result.interval,
+          easeFactor: entry.sm2Result.easeFactor,
+          nextReviewDate: entry.sm2Result.nextReviewDate,
+          lastReviewedAt: entry.sm2Result.lastReviewedAt,
+          quality: entry.quality,
+          lang: entry.lang,
+        }).catch(() => {});
+      }
+    };
+  }, []);
+
   const handleFlip = useCallback(() => {
     if (!currentCard) return;
     setStage((prev) => {
       if (prev === 'practice') return prev;
-      if (prev === 'front') return practicePassed ? 'rate' : 'back';
+      if (prev === 'front') {
+        return practicePassed || !spellingDrill ? 'rate' : 'back';
+      }
       return 'front';
     });
-  }, [currentCard, practicePassed]);
+  }, [currentCard, practicePassed, spellingDrill]);
+
+  const handleSkipToRate = useCallback(() => {
+    if (!currentCard) return;
+    setStage('rate');
+  }, [currentCard]);
+
+  const handleToggleSpellingDrill = useCallback(() => {
+    setSpellingDrill((prev) => {
+      const next = !prev;
+      if (!next && stage === 'back') {
+        setStage('rate');
+      }
+      return next;
+    });
+  }, [stage]);
 
   const startPractice = useCallback(() => {
     if (!currentCard) return;
@@ -206,32 +292,49 @@ export default function ReviewPage({
     if (currentCard?.word) {
       speakWord(currentCard.word, currentLang);
     }
-    if (
-      document.activeElement &&
-      typeof document.activeElement.blur === 'function'
-    ) {
-      document.activeElement.blur();
-    }
     setPracticePassed(true);
     setStage('rate');
   }, [currentCard, currentLang]);
-
-  useEffect(() => {
-    if (stage === 'practice') return;
-    const active = document.activeElement;
-    const tag = active?.tagName?.toLowerCase();
-    if (tag === 'button' || tag === 'a') {
-      active.blur?.();
-    }
-  }, [stage]);
 
   const handleBackToCard = useCallback(() => {
     setStage('back');
   }, []);
 
+  const handleUndoRating = useCallback(() => {
+    if (undoTimerRef.current !== null) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    const entry = pendingUndoRef.current;
+    if (!entry) return;
+    pendingUndoRef.current = null;
+    setUndoEntry(null);
+
+    patchCachedWord({
+      id: entry.card.id,
+      patch: {
+        repetition: entry.card.repetition,
+        interval: entry.card.interval,
+        easeFactor: entry.card.easeFactor,
+        nextReviewDate: entry.card.nextReviewDate,
+        lastReviewedAt: entry.card.lastReviewedAt,
+      },
+      lang: entry.lang,
+    });
+    syncExtensionDueWords();
+
+    setQueue(entry.previousQueue);
+    setReviewedCount(entry.previousReviewedCount);
+    setPracticePassed(entry.previousPracticePassed);
+    setStage('rate');
+    setRequeuedWord('');
+  }, [syncExtensionDueWords]);
+
   const handleRate = useCallback(
     (quality) => {
       if (!currentCard) return;
+
+      flushPendingUndo();
 
       const sm2Result = calculateSM2(currentCard, quality);
       const sm2Patch = {
@@ -244,6 +347,16 @@ export default function ReviewPage({
       const updatedCard = {
         ...currentCard,
         ...sm2Patch,
+      };
+
+      const entry = {
+        card: currentCard,
+        sm2Result,
+        quality,
+        lang: currentLang,
+        previousQueue: queue,
+        previousReviewedCount: reviewedCount,
+        previousPracticePassed: practicePassed,
       };
 
       stopSpeaking();
@@ -268,30 +381,29 @@ export default function ReviewPage({
         setRequeuedWord('');
       }
 
-      setPendingSyncs((c) => c + 1);
-      setSyncError('');
-
-      updateReview({
-        id: currentCard.id,
-        repetition: sm2Result.repetition,
-        interval: sm2Result.interval,
-        easeFactor: sm2Result.easeFactor,
-        nextReviewDate: sm2Result.nextReviewDate,
-        lastReviewedAt: sm2Result.lastReviewedAt,
-        quality,
-        lang: currentLang,
-      })
-        .then(() => {
-          syncExtensionDueWords();
-        })
-        .catch((err) => {
-          setSyncError(t.syncError(currentCard.word, err.message));
-        })
-        .finally(() => {
-          setPendingSyncs((c) => Math.max(0, c - 1));
-        });
+      pendingUndoRef.current = entry;
+      setUndoEntry(entry);
+      undoTimerRef.current = setTimeout(() => {
+        undoTimerRef.current = null;
+        const latest = pendingUndoRef.current;
+        if (latest === entry) {
+          pendingUndoRef.current = null;
+          setUndoEntry(null);
+          commitReviewSync(entry);
+        }
+      }, 5000);
     },
-    [currentCard, currentLang, resetCardPractice, syncExtensionDueWords, t]
+    [
+      commitReviewSync,
+      currentCard,
+      currentLang,
+      flushPendingUndo,
+      practicePassed,
+      queue,
+      resetCardPractice,
+      reviewedCount,
+      syncExtensionDueWords,
+    ]
   );
 
   useReviewShortcuts({
@@ -317,11 +429,19 @@ export default function ReviewPage({
         currentLang={currentLang}
         uiLang={uiLang}
         dueOnly={dueOnly}
+        spellingDrill={spellingDrill}
         lastSyncedAt={lastSyncedAt}
         loading={loading}
         apiUrl={apiUrl}
-        onChangeDueOnly={setDueOnly}
-        onReload={() => loadCards(dueOnly, { forceRefresh: true })}
+        onChangeDueOnly={(val) => {
+          flushPendingUndo();
+          setDueOnly(val);
+        }}
+        onToggleSpellingDrill={handleToggleSpellingDrill}
+        onReload={() => {
+          flushPendingUndo();
+          loadCards(dueOnly, { forceRefresh: true });
+        }}
       />
 
       {apiUrl && !loading && totalInitial > 0 && (
@@ -334,7 +454,13 @@ export default function ReviewPage({
         />
       )}
 
-      <ReviewNotices requeuedWord={requeuedWord} syncError={syncError} t={t} />
+      <ReviewNotices
+        requeuedWord={requeuedWord}
+        syncError={syncError}
+        undoWord={undoEntry?.card?.word || ''}
+        onUndoRating={handleUndoRating}
+        t={t}
+      />
 
       {!apiUrl ? (
         <ReviewNoApiState t={t} onOpenSettings={onOpenSettings} />
@@ -390,6 +516,7 @@ export default function ReviewPage({
                 stage={stage}
                 onFlip={handleFlip}
                 onStartPractice={startPractice}
+                onSkipToRate={handleSkipToRate}
                 onRate={handleRate}
                 uiLang={uiLang}
               />

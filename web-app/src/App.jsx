@@ -301,7 +301,7 @@ export default function App() {
   }, [isReady, apiUrl, authSession]);
 
   return (
-    <div data-ui-lang={uiLang} className="min-h-dvh bg-slate-50 text-slate-900">
+    <div data-ui-lang={uiLang} className="min-h-dvh bg-[#FAF8F4] text-stone-900">
       <Navbar
         activePage={activePage}
         onNavigate={setActivePage}
@@ -340,11 +340,18 @@ export default function App() {
 
             <Suspense
               fallback={
-                <div className="flex min-h-[240px] items-center justify-center rounded-2xl border border-slate-200 bg-white">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex min-h-[240px] flex-col items-center justify-center gap-3 rounded-2xl border border-stone-200 bg-white text-stone-600"
+                >
                   <Loader2
-                    className="h-7 w-7 animate-spin text-blue-600"
+                    className="h-7 w-7 animate-spin text-blue-700"
                     aria-hidden="true"
                   />
+                  <span className="sr-only">
+                    {getTranslations(uiLang).app.loadingView}
+                  </span>
                 </div>
               }
             >

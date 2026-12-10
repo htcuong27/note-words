@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { AlertCircle, Loader2, RefreshCw, Search } from 'lucide-react';
+import { AlertCircle, Loader2, RefreshCw, Search, Undo2 } from 'lucide-react';
 import WordTable from '../components/WordTable';
 import {
   cleanWordText,
@@ -32,6 +32,9 @@ export default function VocabularyListPage({
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const deleteTimerRef = useRef(null);
+  const pendingDeleteRef = useRef(null);
 
   const t = getTranslations(uiLang).list;
   const loadErrRef = useRef(t.loadErr);
@@ -128,18 +131,90 @@ export default function VocabularyListPage({
     [currentLang, t]
   );
 
+  const commitDelete = useCallback(
+    async (entry) => {
+      if (!entry) return;
+      try {
+        await deleteWord({ id: entry.item.id, lang: entry.lang });
+      } catch (err) {
+        setWords((prev) => {
+          if (prev.some((w) => w.id === entry.item.id)) return prev;
+          const next = [...prev];
+          next.splice(Math.min(entry.index, next.length), 0, entry.item);
+          return next;
+        });
+        setActionError(t.deleteErr(err.message));
+      }
+    },
+    [t]
+  );
+
+  const flushPendingDelete = useCallback(() => {
+    if (deleteTimerRef.current !== null) {
+      clearTimeout(deleteTimerRef.current);
+      deleteTimerRef.current = null;
+    }
+    const entry = pendingDeleteRef.current;
+    if (entry) {
+      pendingDeleteRef.current = null;
+      setPendingDelete(null);
+      commitDelete(entry);
+    }
+  }, [commitDelete]);
+
+  useEffect(() => {
+    return () => {
+      if (deleteTimerRef.current !== null) {
+        clearTimeout(deleteTimerRef.current);
+        deleteTimerRef.current = null;
+      }
+      const entry = pendingDeleteRef.current;
+      if (entry) {
+        pendingDeleteRef.current = null;
+        deleteWord({ id: entry.item.id, lang: entry.lang }).catch(() => {});
+      }
+    };
+  }, []);
+
+  const handleUndoDelete = useCallback(() => {
+    if (deleteTimerRef.current !== null) {
+      clearTimeout(deleteTimerRef.current);
+      deleteTimerRef.current = null;
+    }
+    const entry = pendingDeleteRef.current;
+    if (!entry) return;
+    pendingDeleteRef.current = null;
+    setPendingDelete(null);
+    setWords((prev) => {
+      if (prev.some((w) => w.id === entry.item.id)) return prev;
+      const next = [...prev];
+      next.splice(Math.min(entry.index, next.length), 0, entry.item);
+      return next;
+    });
+  }, []);
+
   const handleDelete = useCallback(
     async (id) => {
       setActionError('');
-      try {
-        await deleteWord({ id, lang: currentLang });
-        setWords((prev) => prev.filter((item) => item.id !== id));
-      } catch (err) {
-        setActionError(t.deleteErr(err.message));
-        throw err;
-      }
+      flushPendingDelete();
+      const idx = wordsRef.current.findIndex((item) => item.id === id);
+      if (idx === -1) return;
+      const targetItem = wordsRef.current[idx];
+      const entry = { item: targetItem, index: idx, lang: currentLang };
+
+      setWords((prev) => prev.filter((item) => item.id !== id));
+      pendingDeleteRef.current = entry;
+      setPendingDelete(entry);
+      deleteTimerRef.current = setTimeout(() => {
+        deleteTimerRef.current = null;
+        if (pendingDeleteRef.current === entry) {
+          pendingDeleteRef.current = null;
+          setPendingDelete(null);
+          commitDelete(entry);
+        }
+      }, 5500);
     },
-    [currentLang, t]
+    [commitDelete, currentLang, flushPendingDelete]
   );
 
   return (
@@ -147,12 +222,12 @@ export default function VocabularyListPage({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+          <h1 className="nw-headword text-xl font-bold text-stone-900 sm:text-2xl">
             {t.title}
           </h1>
-          <p className="text-sm text-slate-500">
+          <p className="nw-tabular text-sm text-stone-600">
             {t.sheetPrefix}{' '}
-            <span className="font-semibold text-blue-700">{currentLang}</span> ·{' '}
+            <span className="font-semibold text-blue-800">{currentLang}</span> ·{' '}
             {t.summary(words.length, dueCount)}
             {lastSyncedAt ? ` · ${formatCacheAge(lastSyncedAt, uiLang)}` : ''}
           </p>
@@ -160,17 +235,38 @@ export default function VocabularyListPage({
 
         <button
           type="button"
-          onClick={() => loadAllWords({ forceRefresh: true })}
+          onClick={() => {
+            flushPendingDelete();
+            loadAllWords({ forceRefresh: true });
+          }}
           disabled={loading || !apiUrl}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-2xs transition-colors hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-50"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-medium text-stone-700 shadow-2xs transition-colors hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-blue-700 disabled:opacity-50"
         >
           <RefreshCw
-            className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-blue-600' : ''}`}
+            className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-blue-700' : ''}`}
             aria-hidden="true"
           />
           {t.refresh}
         </button>
       </div>
+
+      {pendingDelete && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center justify-between gap-3 rounded-xl border border-stone-200 bg-white px-3.5 py-2.5 text-xs font-medium text-stone-800 shadow-2xs"
+        >
+          <span>{t.deletedUndoNotice(pendingDelete.item.word)}</span>
+          <button
+            type="button"
+            onClick={handleUndoDelete}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-stone-300 bg-[#FAF8F4] px-2.5 py-1 text-xs font-semibold text-blue-800 transition-colors hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-blue-700"
+          >
+            <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.undoBtn}</span>
+          </button>
+        </div>
+      )}
 
       {/* Search & Filter */}
       {apiUrl && (
@@ -245,8 +341,12 @@ export default function VocabularyListPage({
           </button>
         </div>
       ) : loading ? (
-        <div className="flex min-h-[240px] flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-8 text-slate-500">
-          <Loader2 className="h-7 w-7 animate-spin text-blue-600" aria-hidden="true" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex min-h-[240px] flex-col items-center justify-center rounded-2xl border border-stone-200 bg-white p-8 text-stone-600"
+        >
+          <Loader2 className="h-7 w-7 animate-spin text-blue-700" aria-hidden="true" />
           <p className="mt-3 text-sm font-medium">{t.loadingAll}</p>
         </div>
       ) : error ? (

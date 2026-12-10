@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
   Globe,
   Loader2,
   LogOut,
@@ -38,7 +39,9 @@ export default function SettingsPage({
     };
   }, []);
 
-  const t = getTranslations(uiLang).settings;
+  const translations = getTranslations(uiLang);
+  const t = translations.settings;
+  const authT = translations.auth;
 
   const syncUrlAria = (el) => {
     if (!el) return;
@@ -112,26 +115,26 @@ export default function SettingsPage({
   return (
     <div className="mx-auto max-w-xl space-y-6">
       <div>
-        <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+        <h1 className="nw-headword text-xl font-bold text-stone-900 sm:text-2xl">
           {t.title}
         </h1>
-        <p className="text-sm text-slate-500">{t.subtitle}</p>
+        <p className="text-sm text-stone-600">{t.subtitle}</p>
       </div>
 
       <form
         onSubmit={handleSubmit}
-        className="space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs"
+        className="space-y-5 rounded-2xl border border-stone-200 bg-white p-6 shadow-xs"
       >
         {/* Display Language (VI / EN) */}
-        <div className="space-y-1.5">
+        <div className="space-y-1.5 border-b border-stone-100 pb-5">
           <label
             htmlFor="ui-lang-select"
-            className="flex items-center gap-1.5 text-sm font-semibold text-slate-800"
+            className="flex items-center gap-1.5 text-sm font-semibold text-stone-800"
           >
-            <Globe className="h-4 w-4 text-blue-600" aria-hidden="true" />
+            <Globe className="h-4 w-4 text-blue-700" aria-hidden="true" />
             <span>{t.uiLangLabel}</span>
           </label>
-          <p id="ui-lang-hint" className="text-xs text-slate-500">
+          <p id="ui-lang-hint" className="text-xs text-stone-600">
             {t.uiLangHint}
           </p>
           <select
@@ -139,7 +142,7 @@ export default function SettingsPage({
             value={uiLang}
             onChange={(e) => onChangeUiLang?.(e.target.value)}
             aria-describedby="ui-lang-hint"
-            className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+            className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm font-medium text-stone-900 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
           >
             {UI_LANGUAGES.map((item) => (
               <option key={item.value} value={item.value}>
@@ -153,13 +156,13 @@ export default function SettingsPage({
         <div className="space-y-1.5">
           <label
             htmlFor="gas-url-input"
-            className="block text-sm font-semibold text-slate-800"
+            className="block text-sm font-semibold text-stone-800"
           >
             {t.gasUrlLabel}
           </label>
-          <p id="gas-url-hint" className="text-xs text-slate-500">
+          <p id="gas-url-hint" className="text-xs text-stone-600">
             {t.formatPrefix}{' '}
-            <code className="rounded bg-slate-100 px-1 py-0.5 text-slate-700">
+            <code className="rounded bg-stone-100 px-1 py-0.5 font-mono text-[11px] text-stone-800">
               https://script.google.com/macros/s/.../exec
             </code>
           </p>
@@ -182,15 +185,31 @@ export default function SettingsPage({
               urlInvalid ? 'gas-url-hint gas-url-error' : 'gas-url-hint'
             }
             placeholder="https://script.google.com/macros/s/.../exec"
-            className="validated-input w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+            className="validated-input w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-500 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
           />
           <div
             id="gas-url-error"
-            className="field-error-msg items-center gap-1.5 text-xs font-medium text-rose-600"
+            className="field-error-msg items-center gap-1.5 text-xs font-medium text-rose-700"
           >
             <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{t.gasUrlErr}</span>
           </div>
+          {Array.isArray(authT.setupGuideSteps) && authT.setupGuideSteps.length > 0 && (
+            <details className="group mt-2 rounded-xl border border-stone-200 bg-[#FAF8F4] px-3.5 py-2 text-xs text-stone-700">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-semibold text-stone-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
+                <span>{authT.setupGuideToggle}</span>
+                <ChevronDown
+                  className="h-4 w-4 shrink-0 text-stone-600 transition-transform group-open:rotate-180"
+                  aria-hidden="true"
+                />
+              </summary>
+              <ol className="mt-2 list-decimal space-y-1 pl-4 leading-relaxed text-stone-700">
+                {authT.setupGuideSteps.map((step, idx) => (
+                  <li key={idx}>{step}</li>
+                ))}
+              </ol>
+            </details>
+          )}
         </div>
 
         {/* Vocabulary Sheet Tab Selector */}

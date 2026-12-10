@@ -46,7 +46,7 @@ export default function WordBlankInputs({
   }, [word]);
 
   return (
-    <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-5">
+    <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-3 rounded-xl border border-stone-200 bg-[#FAF8F4] px-4 py-5">
       {tokenGroups.map((group, groupIdx) => {
         if (group.type === 'space') {
           return (
@@ -95,16 +95,17 @@ export default function WordBlankInputs({
                   onKeyDown={(e) => onInputKeyDown(e, index, blankPos)}
                   onPaste={(e) => onPaste(e, blankPos)}
                   aria-label={inputAria(blankPos + 1, blankIndices.length)}
+                  aria-invalid={isFailed && wrongIndexSet.has(index) ? 'true' : undefined}
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="none"
                   spellCheck={false}
-                  className={`h-10 w-8 border-b-2 bg-transparent text-center font-mono text-xl font-bold transition-colors focus:outline-none sm:w-9 sm:text-2xl ${
+                  className={`h-11 w-9 border-b-2 text-center font-mono text-xl font-bold transition-colors focus-visible:ring-2 focus-visible:ring-blue-600/35 focus-visible:outline-none sm:w-10 sm:text-2xl ${
                     isFailed
                       ? wrongIndexSet.has(index)
-                        ? 'border-rose-500 text-rose-700'
-                        : 'border-emerald-500 text-emerald-700'
-                      : 'border-blue-500 text-blue-700 focus:border-blue-700'
+                        ? 'border-rose-600 bg-rose-50 text-rose-800'
+                        : 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                      : 'border-blue-600 bg-white/70 text-blue-800 focus:border-blue-800'
                   }`}
                 />
               );

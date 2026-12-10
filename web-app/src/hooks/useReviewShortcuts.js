@@ -2,14 +2,6 @@ import { useEffect } from 'react';
 import { RATING } from '../utils/sm2';
 import { speakWord } from '../utils/speech';
 
-function blurActiveControl() {
-  const active = document.activeElement;
-  const activeTag = active?.tagName?.toLowerCase();
-  if (activeTag === 'button' || activeTag === 'a') {
-    active.blur?.();
-  }
-}
-
 export function useReviewShortcuts({
   currentCard,
   currentLang,
@@ -42,16 +34,16 @@ export function useReviewShortcuts({
         return;
       }
 
-      if (e.code === 'Space' && stage !== 'practice') {
+      const isInteractiveTarget = tag === 'button' || tag === 'a';
+
+      if (e.code === 'Space' && stage !== 'practice' && !isInteractiveTarget) {
         e.preventDefault();
-        blurActiveControl();
         onFlip();
         return;
       }
 
-      if (e.key === 'Enter' && stage === 'back') {
+      if (e.key === 'Enter' && stage === 'back' && !isInteractiveTarget) {
         e.preventDefault();
-        blurActiveControl();
         onStartPractice();
         return;
       }

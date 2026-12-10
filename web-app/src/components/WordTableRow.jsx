@@ -51,10 +51,10 @@ const WordTableRow = memo(function WordTableRow({
     <tr
       ref={rowRef ? trRef : undefined}
       data-nw-measure-key={measureKey}
-      className="align-top transition-colors hover:bg-blue-50/30"
+      className="align-top transition-colors hover:bg-amber-50/40"
     >
       {/* Sticky Row Header: Word */}
-      <th scope="row" className="px-4 py-3.5 font-semibold text-slate-900">
+      <th scope="row" className="px-4 py-3.5 font-semibold text-stone-900">
         {isEditing ? (
           <div className="space-y-1.5">
             <input
@@ -76,19 +76,18 @@ const WordTableRow = memo(function WordTableRow({
         ) : (
           <div className="space-y-1">
             <div className="flex items-center gap-1.5">
-              <span className="text-base font-bold text-slate-900">
+              <span className="nw-headword text-base font-bold text-stone-900">
                 {item.word}
               </span>
               {speechAvailable && (
                 <button
                   type="button"
-                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => onSpeak(item)}
                   aria-label={t.pronounceBtnAria(item.word)}
-                  className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                  className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
                     isSpeaking
-                      ? 'bg-blue-600 text-white'
-                      : 'text-blue-600 hover:bg-blue-50 hover:text-blue-700'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-blue-700 hover:bg-blue-50 hover:text-blue-800'
                   }`}
                 >
                   <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -125,7 +124,7 @@ const WordTableRow = memo(function WordTableRow({
       </th>
 
       {/* Meaning */}
-      <td className="px-4 py-3.5 text-slate-700">
+      <td className="px-4 py-3.5 text-stone-800">
         {isEditing ? (
           <input
             type="text"
@@ -133,12 +132,12 @@ const WordTableRow = memo(function WordTableRow({
             onChange={(e) => onDraftChange('meaning', e.target.value)}
             aria-label={t.editMeaningAria}
             placeholder={t.editMeaningPlaceholder}
-            className="w-full min-w-[160px] rounded-lg border border-blue-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+            className="w-full min-w-[160px] rounded-lg border border-blue-300 bg-white px-2.5 py-1.5 text-sm text-stone-900 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
           />
         ) : (
           <span>
             {item.meaning || (
-              <span className="italic text-slate-400">{t.noMeaning}</span>
+              <span className="italic text-stone-600">{t.noMeaning}</span>
             )}
           </span>
         )}
@@ -167,19 +166,20 @@ const WordTableRow = memo(function WordTableRow({
       </td>
 
       {/* Next Review / SM-2 */}
-      <td className="whitespace-nowrap px-4 py-3.5">
+      <td className="nw-tabular whitespace-nowrap px-4 py-3.5">
         <span
           className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${
             isDue
-              ? 'bg-blue-100 text-blue-800'
-              : 'bg-slate-100 text-slate-700'
+              ? 'bg-amber-100 text-amber-950'
+              : 'bg-stone-100 text-stone-700'
           }`}
         >
           {item.nextReviewDate || t.today}
         </span>
-        <div className="mt-1 text-xs text-slate-400">
-          Rep {item.repetition ?? 0} · {item.interval ?? 0}d · EF{' '}
-          {item.easeFactor ?? 2.5}
+        <div className="mt-1 text-xs text-stone-600">
+          {uiLang === 'en'
+            ? `${item.repetition ?? 0}× · ${item.interval ?? 0}d`
+            : `${item.repetition ?? 0} lần · ${item.interval ?? 0} ngày`}
         </div>
       </td>
 
@@ -244,7 +244,7 @@ const WordTableRow = memo(function WordTableRow({
               type="button"
               onClick={() => onStartEdit(item)}
               aria-label={t.editBtnAria(item.word)}
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-blue-50 hover:text-blue-600 focus-visible:outline-2 focus-visible:outline-blue-600"
+              className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-stone-600 hover:bg-stone-100 hover:text-blue-700 focus-visible:outline-2 focus-visible:outline-blue-700"
             >
               <Pencil className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -252,7 +252,7 @@ const WordTableRow = memo(function WordTableRow({
               type="button"
               onClick={() => onRequestDelete(item.id)}
               aria-label={t.deleteBtnAria(item.word)}
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-2 focus-visible:outline-rose-600"
+              className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-stone-600 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-2 focus-visible:outline-rose-700"
             >
               <Trash2 className="h-4 w-4" aria-hidden="true" />
             </button>
