@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import gsap from 'gsap';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, m } from 'motion/react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -20,7 +20,7 @@ export function ReviewNotices({
   return (
     <AnimatePresence initial={false}>
       {undoWord && onUndoRating && (
-        <motion.div
+        <m.div
           key="undo-notice"
           role="status"
           aria-live="polite"
@@ -39,11 +39,11 @@ export function ReviewNotices({
             <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t.undoBtn}</span>
           </button>
-        </motion.div>
+        </m.div>
       )}
 
       {requeuedWord && (
-        <motion.div
+        <m.div
           key="requeue-notice"
           role="status"
           aria-live="polite"
@@ -58,11 +58,11 @@ export function ReviewNotices({
             aria-hidden="true"
           />
           <span>{t.requeuedNotice(requeuedWord)}</span>
-        </motion.div>
+        </m.div>
       )}
 
       {syncError && (
-        <motion.div
+        <m.div
           key="sync-error-notice"
           role="alert"
           initial={{ opacity: 0, y: -6, scale: 0.99 }}
@@ -73,7 +73,7 @@ export function ReviewNotices({
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{syncError}</span>
-        </motion.div>
+        </m.div>
       )}
     </AnimatePresence>
   );
@@ -201,7 +201,7 @@ export function ReviewDoneState({
       </p>
       <div className="nw-done-item mt-5 flex flex-wrap justify-center gap-2.5">
         {dueOnly && (
-          <motion.button
+          <m.button
             type="button"
             whileHover={{ y: -1 }}
             whileTap={{ scale: 0.98 }}
@@ -209,9 +209,9 @@ export function ReviewDoneState({
             className="inline-flex cursor-pointer items-center rounded-xl bg-blue-700 px-4 py-2 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
             {t.reviewAllCta}
-          </motion.button>
+          </m.button>
         )}
-        <motion.button
+        <m.button
           type="button"
           whileHover={{ y: -1 }}
           whileTap={{ scale: 0.98 }}
@@ -220,7 +220,7 @@ export function ReviewDoneState({
         >
           <RefreshCw className="h-4 w-4" aria-hidden="true" />
           {t.checkAgain}
-        </motion.button>
+        </m.button>
       </div>
     </div>
   );

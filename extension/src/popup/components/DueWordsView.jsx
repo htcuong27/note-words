@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import gsap from 'gsap';
-import { motion } from 'motion/react';
+import { m } from 'motion/react';
 import {
   AlertCircle,
   ArrowRight,
@@ -52,38 +52,7 @@ export default function DueWordsView({
 }) {
   const isReady = isAuthenticated && isConfigured;
   const activeSignInError = wordsError || errorMsg;
-  const listWrapRef = useRef(null);
   const caughtUpRef = useRef(null);
-
-  useEffect(() => {
-    if (!loaded || !isReady || dueWords.length === 0) return;
-    const root = listWrapRef.current;
-    if (!root) return;
-
-    const mm = gsap.matchMedia();
-    mm.add(
-      { reduceMotion: '(prefers-reduced-motion: reduce)' },
-      (context) => {
-        if (context.conditions.reduceMotion) return;
-        const cards = root.querySelectorAll('.nw-due-card');
-        if (!cards.length) return;
-        gsap.fromTo(
-          cards,
-          { y: 8, autoAlpha: 0 },
-          {
-            y: 0,
-            autoAlpha: 1,
-            duration: 0.24,
-            stagger: 0.035,
-            ease: 'power2.out',
-            clearProps: 'transform,opacity,visibility',
-          }
-        );
-      }
-    );
-
-    return () => mm.revert();
-  }, [loaded, isReady, dueWords.length]);
 
   useEffect(() => {
     if (!loaded || !isReady || loadingWords || wordsError || dueWords.length > 0) {
@@ -395,23 +364,21 @@ export default function DueWordsView({
           </p>
         </div>
       ) : (
-        <div ref={listWrapRef}>
-          <VirtualDueWordList
-            words={dueWords}
-            showMeanings={showMeanings}
-            revealedIds={revealedIds}
-            speechAvailable={speechAvailable}
-            speakingId={speakingId}
-            sheetLang={sheetLang}
-            t={t}
-            onToggleReveal={onToggleReveal}
-            onSpeak={onSpeak}
-          />
-        </div>
+        <VirtualDueWordList
+          words={dueWords}
+          showMeanings={showMeanings}
+          revealedIds={revealedIds}
+          speechAvailable={speechAvailable}
+          speakingId={speakingId}
+          sheetLang={sheetLang}
+          t={t}
+          onToggleReveal={onToggleReveal}
+          onSpeak={onSpeak}
+        />
       )}
 
       {/* Launch Web App CTA */}
-      <motion.button
+      <m.button
         type="button"
         whileHover={{ y: -1 }}
         whileTap={{ scale: 0.98 }}
@@ -428,7 +395,7 @@ export default function DueWordsView({
             : t.openWebApp}
         </span>
         <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-      </motion.button>
+      </m.button>
     </div>
   );
 }

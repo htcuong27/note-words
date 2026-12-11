@@ -1,12 +1,21 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { LazyMotion, MotionConfig, domMax, m } from 'motion/react';
 import { Loader2 } from 'lucide-react';
 import Navbar from './components/Navbar';
 import AuthGate from './components/AuthGate';
 import ReviewPage from './pages/ReviewPage';
 
-const VocabularyListPage = lazy(() => import('./pages/VocabularyListPage'));
-const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const loadVocabularyListPage = () => import('./pages/VocabularyListPage');
+const loadSettingsPage = () => import('./pages/SettingsPage');
+const VocabularyListPage = lazy(loadVocabularyListPage);
+const SettingsPage = lazy(loadSettingsPage);
+
+const TAB_ORDER = ['review', 'list', 'settings'];
+
+const TAB_TRANSITION = {
+  duration: 0.16,
+  ease: [0.22, 1, 0.36, 1],
+};
 import {
   STORAGE_KEYS,
   clearWordsCache,
@@ -42,8 +51,22 @@ import {
 import { getTranslations } from './utils/i18n';
 
 export default function App() {
-  const [activePage, setActivePage] = useState('review');
+  const [[activePage, tabDirection], setPageState] = useState(['review', 1]);
   const [apiUrl, setApiUrlState] = useState(() => getApiUrl());
+
+  const handleNavigate = useCallback((nextPage) => {
+    setPageState(([prevPage]) => {
+      if (prevPage === nextPage) return [prevPage, 0];
+      const prevIdx = TAB_ORDER.indexOf(prevPage);
+      const nextIdx = TAB_ORDER.indexOf(nextPage);
+      return [nextPage, nextIdx >= prevIdx ? 1 : -1];
+    });
+  }, []);
+
+  const handlePrefetchTab = useCallback((tabId) => {
+    if (tabId === 'list') loadVocabularyListPage();
+    if (tabId === 'settings') loadSettingsPage();
+  }, []);
   const googleClientId = getGoogleClientId();
   const [authSession, setAuthSessionState] = useState(() => getAuthSession());
   const [signingIn, setSigningIn] = useState(false);
@@ -231,7 +254,7 @@ export default function App() {
           updateSessionProfileToken(synced.profileToken, synced.profileExp);
         }
 
-        setActivePage('review');
+        handleNavigate('review');
       } catch (err) {
         setAuthError(
           err?.message || getTranslations(uiLang).settings.testFail
@@ -302,47 +325,47 @@ export default function App() {
   }, [isReady, apiUrl, authSession]);
 
   return (
-    <MotionConfig reducedMotion="user">
-      <div data-ui-lang={uiLang} className="min-h-dvh bg-[#FAF8F4] text-stone-900">
-        <Navbar
-          activePage={activePage}
-          onNavigate={setActivePage}
-          uiLang={uiLang}
-          onChangeUiLang={handleChangeUiLang}
-          authSession={authSession}
-          onSignOut={handleSignOut}
-          showNavLinks={isReady}
-        />
+    <LazyMotion features={domMax} strict>
+      <MotionConfig reducedMotion="user">
+        <div data-ui-lang={uiLang} className="min-h-dvh bg-[#FAF8F4] text-stone-900">
+          <Navbar
+            activePage={activePage}
+            onNavigate={handleNavigate}
+            onPrefetchTab={handlePrefetchTab}
+            uiLang={uiLang}
+            onChangeUiLang={handleChangeUiLang}
+            authSession={authSession}
+            onSignOut={handleSignOut}
+            showNavLinks={isReady}
+          />
 
-        <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
-          {!isReady ? (
-            <motion.div
-              key="auth-gate"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <AuthGate
-                authSession={authSession}
-                googleClientId={googleClientId}
-                uiLang={uiLang}
-                signingIn={signingIn}
-                connectingUrl={connectingUrl}
-                authError={authError}
-                onCredential={handleGoogleCredential}
-                onAuthError={setAuthError}
-                onSubmitGasUrl={handleCompleteGasSetup}
-                onSignOut={handleSignOut}
-              />
-            </motion.div>
-          ) : (
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={activePage}
+          <main className="mx-auto max-w-5xl overflow-x-clip px-4 py-6 sm:px-6 sm:py-8">
+            {!isReady ? (
+              <m.div
+                key="auth-gate"
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <AuthGate
+                  authSession={authSession}
+                  googleClientId={googleClientId}
+                  uiLang={uiLang}
+                  signingIn={signingIn}
+                  connectingUrl={connectingUrl}
+                  authError={authError}
+                  onCredential={handleGoogleCredential}
+                  onAuthError={setAuthError}
+                  onSubmitGasUrl={handleCompleteGasSetup}
+                  onSignOut={handleSignOut}
+                />
+              </m.div>
+            ) : (
+              <m.div
+                key={activePage}
+                initial={{ opacity: 0, x: tabDirection >= 0 ? 16 : -16 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={TAB_TRANSITION}
               >
                 {activePage === 'review' && (
                   <ReviewPage
@@ -350,7 +373,7 @@ export default function App() {
                     currentLang={currentLang}
                     uiLang={uiLang}
                     userEmail={authSession?.email || ''}
-                    onOpenSettings={() => setActivePage('settings')}
+                    onOpenSettings={() => handleNavigate('settings')}
                   />
                 )}
 
@@ -376,7 +399,7 @@ export default function App() {
                       apiUrl={apiUrl}
                       currentLang={currentLang}
                       uiLang={uiLang}
-                      onOpenSettings={() => setActivePage('settings')}
+                      onOpenSettings={() => handleNavigate('settings')}
                     />
                   )}
 
@@ -392,11 +415,11 @@ export default function App() {
                     />
                   )}
                 </Suspense>
-              </motion.div>
-            </AnimatePresence>
-          )}
-        </main>
-      </div>
-    </MotionConfig>
+              </m.div>
+            )}
+          </main>
+        </div>
+      </MotionConfig>
+    </LazyMotion>
   );
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { LazyMotion, MotionConfig, domMax, m } from 'motion/react';
 import { isSpeechSupported, speakWord, stopSpeaking } from '../utils/speech';
 import { getPopupTranslations } from './i18n';
 import { getGasUrlValidationMessage } from './gasUrl';
@@ -314,30 +314,29 @@ export default function Popup() {
   const activeViewKey = !isReady || view === 'words' ? 'words' : 'settings';
 
   return (
-    <MotionConfig reducedMotion="user">
-      <div className="w-[380px] bg-[#FAF8F4] text-stone-900">
-        <PopupHeader
-          view={view}
-          uiLang={uiLang}
-          t={t}
-          showSettingsButton={isReady}
-          onChangeUiLang={handleChangeUiLang}
-          onToggleSettings={() => {
-            setErrorMsg('');
-            setStatusMsg('');
-            setView((prev) => (prev === 'settings' ? 'words' : 'settings'));
-          }}
-        />
+    <LazyMotion features={domMax} strict>
+      <MotionConfig reducedMotion="user">
+        <div className="w-[380px] bg-[#FAF8F4] text-stone-900">
+          <PopupHeader
+            view={view}
+            uiLang={uiLang}
+            t={t}
+            showSettingsButton={isReady}
+            onChangeUiLang={handleChangeUiLang}
+            onToggleSettings={() => {
+              setErrorMsg('');
+              setStatusMsg('');
+              setView((prev) => (prev === 'settings' ? 'words' : 'settings'));
+            }}
+          />
 
-        <div className="p-4">
-          <AnimatePresence mode="wait" initial={false}>
+          <div className="overflow-x-clip p-4">
             {activeViewKey === 'words' ? (
-              <motion.div
+              <m.div
                 key="words"
-                initial={{ opacity: 0, x: -8 }}
+                initial={{ opacity: 0, x: -12 }}
                 animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -8 }}
-                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
               >
                 <DueWordsView
                   loaded={loaded}
@@ -375,14 +374,13 @@ export default function Popup() {
                   onSpeak={handleSpeak}
                   onOpenWebApp={openWebAppTab}
                 />
-              </motion.div>
+              </m.div>
             ) : (
-              <motion.div
+              <m.div
                 key="settings"
-                initial={{ opacity: 0, x: 8 }}
+                initial={{ opacity: 0, x: 12 }}
                 animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: 8 }}
-                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
               >
                 <SettingsView
                   loaded={loaded}
@@ -404,11 +402,11 @@ export default function Popup() {
                   onSignOut={handleSignOut}
                   onSubmit={handleSaveSettings}
                 />
-              </motion.div>
+              </m.div>
             )}
-          </AnimatePresence>
+          </div>
         </div>
-      </div>
-    </MotionConfig>
+      </MotionConfig>
+    </LazyMotion>
   );
 }

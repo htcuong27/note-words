@@ -1,8 +1,10 @@
-import { memo, useMemo } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { getTranslations } from '../utils/i18n';
 import {
   ROLE_STYLES,
   analyzeSentenceStructure,
+  isNlpLoaded,
+  loadSentenceNlp,
 } from '../utils/sentenceStructure';
 import { escapeRegExp } from '../utils/text';
 
@@ -52,10 +54,23 @@ const ColoredContext = memo(function ColoredContext({
   const trimmedWord = String(word || '').trim();
   const lowerWord = trimmedWord.toLowerCase();
 
+  const [nlpReady, setNlpReady] = useState(() => isNlpLoaded());
+
+  useEffect(() => {
+    if (!showStructure || nlpReady) return;
+    let active = true;
+    loadSentenceNlp().then(() => {
+      if (active) setNlpReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [showStructure, nlpReady]);
+
   const analyzed = useMemo(() => {
-    if (!showStructure || !context) return null;
+    if (!showStructure || !context || !nlpReady) return null;
     return analyzeSentenceStructure(context);
-  }, [showStructure, context]);
+  }, [showStructure, context, nlpReady]);
 
   if (!context) {
     return <span className="italic text-stone-600">{flashT.noContext}</span>;

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import gsap from 'gsap';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, m } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -412,7 +412,7 @@ export default function WordFillPractice({
 
         <AnimatePresence>
           {isFailed && (
-            <motion.div
+            <m.div
               key="wrong-feedback"
               initial={{ opacity: 0, y: 8, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -426,7 +426,7 @@ export default function WordFillPractice({
                 t={t}
                 userAnswer={isFullMode ? failedFullAnswer : ''}
               />
-            </motion.div>
+            </m.div>
           )}
         </AnimatePresence>
 

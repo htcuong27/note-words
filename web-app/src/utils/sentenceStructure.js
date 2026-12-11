@@ -1,9 +1,7 @@
 /**
  * Client-side English sentence structure analyzer (S-V-O / Phrase roles)
- * powered by `compromise` NLP. Zero API keys, instant offline parsing.
+ * powered by `compromise` NLP (lazy-loaded on demand so it adds 0 KB to initial load).
  */
-
-import nlp from 'compromise';
 
 export const STRUCTURE_STORAGE_KEY = 'NOTE_WORD_SHOW_SENTENCE_STRUCTURE';
 
@@ -12,31 +10,31 @@ export const ROLE_ORDER = ['subject', 'verb', 'object', 'modifier', 'conjunction
 export const ROLE_STYLES = {
   subject: {
     chipClass:
-      'rounded-[5px] bg-sky-50/95 px-1 py-0.5 text-sky-950 border-b-2 border-sky-300',
+      'rounded-[5px] bg-sky-50/95 px-1 py-0.5 text-sky-950 ring-1 ring-inset ring-sky-200/90',
     dotClass: 'bg-sky-500',
     legendClass: 'bg-sky-50 text-sky-900 ring-sky-200/90',
   },
   verb: {
     chipClass:
-      'rounded-[5px] bg-emerald-50/95 px-1 py-0.5 text-emerald-950 border-b-2 border-emerald-400',
+      'rounded-[5px] bg-emerald-50/95 px-1 py-0.5 text-emerald-950 ring-1 ring-inset ring-emerald-200/90',
     dotClass: 'bg-emerald-500',
     legendClass: 'bg-emerald-50 text-emerald-900 ring-emerald-200/90',
   },
   object: {
     chipClass:
-      'rounded-[5px] bg-violet-50/95 px-1 py-0.5 text-violet-950 border-b-2 border-violet-300',
+      'rounded-[5px] bg-violet-50/95 px-1 py-0.5 text-violet-950 ring-1 ring-inset ring-violet-200/90',
     dotClass: 'bg-violet-500',
     legendClass: 'bg-violet-50 text-violet-900 ring-violet-200/90',
   },
   modifier: {
     chipClass:
-      'rounded-[5px] bg-amber-50/90 px-1 py-0.5 text-amber-950 border-b-2 border-amber-300',
+      'rounded-[5px] bg-amber-50/90 px-1 py-0.5 text-amber-950 ring-1 ring-inset ring-amber-200/90',
     dotClass: 'bg-amber-500',
     legendClass: 'bg-amber-50 text-amber-950 ring-amber-200/90',
   },
   conjunction: {
     chipClass:
-      'rounded-[5px] bg-rose-50/95 px-1 py-0.5 text-rose-950 border-b-2 border-rose-300',
+      'rounded-[5px] bg-rose-50/95 px-1 py-0.5 text-rose-950 ring-1 ring-inset ring-rose-200/90',
     dotClass: 'bg-rose-500',
     legendClass: 'bg-rose-50 text-rose-900 ring-rose-200/90',
   },
@@ -73,6 +71,23 @@ const NEGATION_WORDS = new Set(['not', "n't", 'never']);
 
 const parseCache = new Map();
 const MAX_CACHE_SIZE = 300;
+let nlpInstance = null;
+let nlpLoaderPromise = null;
+
+export function isNlpLoaded() {
+  return Boolean(nlpInstance);
+}
+
+export function loadSentenceNlp() {
+  if (nlpInstance) return Promise.resolve(nlpInstance);
+  if (!nlpLoaderPromise) {
+    nlpLoaderPromise = import('compromise').then((mod) => {
+      nlpInstance = mod.default || mod;
+      return nlpInstance;
+    });
+  }
+  return nlpLoaderPromise;
+}
 
 export function getShowSentenceStructure() {
   try {
@@ -117,7 +132,11 @@ export function analyzeSentenceStructure(text) {
     return parseCache.get(input);
   }
 
-  const doc = nlp(input);
+  if (!nlpInstance) {
+    return null;
+  }
+
+  const doc = nlpInstance(input);
   const sentences = doc.json();
   const rawSegments = [];
   const usedRoleSet = new Set();

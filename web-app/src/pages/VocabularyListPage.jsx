@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, Palette, RefreshCw, Search, Sparkles, Undo2 } from 'lucide-react';
+import { LayoutGroup, m } from 'motion/react';
 import WordTable from '../components/WordTable';
 import {
   backfillPartOfSpeech,
@@ -451,36 +452,48 @@ export default function VocabularyListPage({
               </button>
             )}
 
-            <div
-              role="group"
-              aria-label={t.filterGroupAria}
-              className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 shadow-2xs"
-            >
-              <button
-                type="button"
-                onClick={() => setFilterMode('all')}
-                aria-pressed={filterMode === 'all'}
-                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
-                  filterMode === 'all'
-                    ? 'bg-blue-700 text-white shadow-2xs'
-                    : 'text-stone-700 hover:text-stone-900'
-                }`}
+            <LayoutGroup id="nw-list-filter">
+              <div
+                role="group"
+                aria-label={t.filterGroupAria}
+                className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 shadow-2xs"
               >
-                {t.filterAll(words.length)}
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilterMode('due')}
-                aria-pressed={filterMode === 'due'}
-                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
-                  filterMode === 'due'
-                    ? 'bg-blue-700 text-white shadow-2xs'
-                    : 'text-stone-700 hover:text-stone-900'
-                }`}
-              >
-                {t.filterDue(dueCount)}
-              </button>
-            </div>
+                {[
+                  { value: 'all', label: t.filterAll(words.length) },
+                  { value: 'due', label: t.filterDue(dueCount) },
+                ].map((opt) => {
+                  const active = filterMode === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setFilterMode(opt.value)}
+                      aria-pressed={active}
+                      className={`relative cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                        active
+                          ? 'text-white'
+                          : 'text-stone-700 hover:text-stone-900'
+                      }`}
+                    >
+                      {active && (
+                        <m.span
+                          layoutId="nw-list-filter-pill"
+                          transition={{
+                            type: 'spring',
+                            stiffness: 460,
+                            damping: 34,
+                            mass: 0.75,
+                          }}
+                          className="absolute inset-0 rounded-lg bg-blue-700 shadow-2xs"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="relative z-10">{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </LayoutGroup>
           </div>
         </div>
       )}

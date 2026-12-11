@@ -1,5 +1,50 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import DueWordCard from './DueWordCard';
+
+const VirtualDueRow = memo(function VirtualDueRow({
+  item,
+  top,
+  isRevealed,
+  measureKey,
+  registerRowRef,
+  speechAvailable,
+  isSpeaking,
+  sheetLang,
+  t,
+  onToggleReveal,
+  onSpeak,
+}) {
+  const liRef = useCallback(
+    (el) => {
+      registerRowRef(item.id, measureKey, el);
+    },
+    [registerRowRef, item.id, measureKey]
+  );
+
+  return (
+    <li
+      data-nw-measure-key={measureKey}
+      ref={liRef}
+      style={{
+        position: 'absolute',
+        top,
+        left: 0,
+        right: 0,
+      }}
+    >
+      <DueWordCard
+        item={item}
+        isRevealed={isRevealed}
+        speechAvailable={speechAvailable}
+        isSpeaking={isSpeaking}
+        sheetLang={sheetLang}
+        t={t}
+        onToggleReveal={onToggleReveal}
+        onSpeak={onSpeak}
+      />
+    </li>
+  );
+});
 
 const VIRTUAL_VIEWPORT_HEIGHT = 280;
 const VIRTUAL_ITEM_GAP = 8;
@@ -161,28 +206,20 @@ export default function VirtualDueWordList({
           const isRevealed = showMeanings || revealedIds.has(item.id);
           const measureKey = `${item.id}:${isRevealed ? 1 : 0}`;
           return (
-            <li
+            <VirtualDueRow
               key={item.id}
-              data-nw-measure-key={measureKey}
-              ref={(el) => registerRowRef(item.id, measureKey, el)}
-              style={{
-                position: 'absolute',
-                top: offsets[actualIdx],
-                left: 0,
-                right: 0,
-              }}
-            >
-              <DueWordCard
-                item={item}
-                isRevealed={isRevealed}
-                speechAvailable={speechAvailable}
-                isSpeaking={speakingId === item.id}
-                sheetLang={sheetLang}
-                t={t}
-                onToggleReveal={onToggleReveal}
-                onSpeak={onSpeak}
-              />
-            </li>
+              item={item}
+              top={offsets[actualIdx]}
+              isRevealed={isRevealed}
+              measureKey={measureKey}
+              registerRowRef={registerRowRef}
+              speechAvailable={speechAvailable}
+              isSpeaking={speakingId === item.id}
+              sheetLang={sheetLang}
+              t={t}
+              onToggleReveal={onToggleReveal}
+              onSpeak={onSpeak}
+            />
           );
         })}
       </ul>

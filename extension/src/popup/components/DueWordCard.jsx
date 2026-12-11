@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { m } from 'motion/react';
 import { Volume2 } from 'lucide-react';
 import PopupPhonetic from './PopupPhonetic';
 import { getPosInfo, parsePartOfSpeech } from '../../utils/partOfSpeech';
@@ -23,10 +23,9 @@ const DueWordCard = memo(function DueWordCard({
   };
 
   return (
-    <motion.article
+    <article
       onClick={handleCardClick}
-      whileTap={{ scale: 0.99 }}
-      className="nw-due-card w-full cursor-pointer rounded-xl border border-stone-200/90 bg-white p-3 text-left shadow-2xs transition-colors hover:border-stone-300 hover:bg-[#FDFBF7]"
+      className="nw-due-card w-full cursor-pointer rounded-xl border border-stone-200/90 bg-white p-3 text-left shadow-2xs transition-transform duration-100 hover:border-stone-300 hover:bg-[#FDFBF7] active:scale-[0.99]"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
@@ -90,43 +89,33 @@ const DueWordCard = memo(function DueWordCard({
       </div>
 
       <div className="mt-1.5">
-        <AnimatePresence mode="wait" initial={false}>
-          {isRevealed ? (
-            <motion.div
-              key="revealed"
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -3 }}
-              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <p className="text-xs font-semibold text-blue-800">
-                {item.meaning || (
-                  <span className="italic font-normal text-stone-600">
-                    {t.noMeaning}
-                  </span>
-                )}
-              </p>
-              {item.context && (
-                <p className="mt-1.5 line-clamp-2 text-[11px] italic leading-relaxed text-stone-600">
-                  “{item.context}”
-                </p>
+        {isRevealed ? (
+          <m.div
+            key="revealed"
+            initial={{ opacity: 0, y: 3 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <p className="text-xs font-semibold text-blue-800">
+              {item.meaning || (
+                <span className="italic font-normal text-stone-600">
+                  {t.noMeaning}
+                </span>
               )}
-            </motion.div>
-          ) : (
-            <motion.span
-              key="hidden"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.12 }}
-              className="inline-block rounded-md border border-stone-200 bg-[#FAF8F4] px-2 py-0.5 text-[11px] font-medium text-stone-700"
-            >
-              {t.tapToReveal}
-            </motion.span>
-          )}
-        </AnimatePresence>
+            </p>
+            {item.context && (
+              <p className="mt-1.5 line-clamp-2 text-[11px] italic leading-relaxed text-stone-600">
+                “{item.context}”
+              </p>
+            )}
+          </m.div>
+        ) : (
+          <span className="inline-block rounded-md border border-stone-200 bg-[#FAF8F4] px-2 py-0.5 text-[11px] font-medium text-stone-700">
+            {t.tapToReveal}
+          </span>
+        )}
       </div>
-    </motion.article>
+    </article>
   );
 });
 

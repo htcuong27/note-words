@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { m } from 'motion/react';
 import { CheckCircle2 } from 'lucide-react';
 import Flashcard from '../components/Flashcard';
 import ReviewControls from '../components/ReviewControls';
@@ -504,69 +504,66 @@ export default function ReviewPage({
           onRetry={() => loadCards(dueOnly, { forceRefresh: true })}
         />
       ) : currentCard ? (
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={`${currentCard.id}:${stage === 'practice' ? 'practice' : 'card'}`}
-            initial={{ opacity: 0, y: 12, scale: 0.99 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -8, scale: 0.99 }}
-            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            className="space-y-5"
-          >
-            {stage === 'practice' ? (
-              <WordFillPractice
+        <m.div
+          key={`${currentCard.id}:${stage === 'practice' ? 'practice' : 'card'}`}
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          className="space-y-5"
+        >
+          {stage === 'practice' ? (
+            <WordFillPractice
+              card={currentCard}
+              lang={currentLang}
+              uiLang={uiLang}
+              mode={spellingMode}
+              wrongAttempts={currentWrongAttempts}
+              blankIndices={blankIndices}
+              onWrongRequeue={handleWrongRequeue}
+              onSuccess={handlePracticeSuccess}
+              onBackToCard={handleBackToCard}
+            />
+          ) : (
+            <>
+              <Flashcard
                 card={currentCard}
+                isFlipped={isFlipped}
+                onFlip={handleFlip}
                 lang={currentLang}
                 uiLang={uiLang}
-                mode={spellingMode}
-                wrongAttempts={currentWrongAttempts}
-                blankIndices={blankIndices}
-                onWrongRequeue={handleWrongRequeue}
-                onSuccess={handlePracticeSuccess}
-                onBackToCard={handleBackToCard}
               />
-            ) : (
-              <>
-                <Flashcard
-                  card={currentCard}
-                  isFlipped={isFlipped}
-                  onFlip={handleFlip}
-                  lang={currentLang}
-                  uiLang={uiLang}
-                />
-                {stage === 'rate' && practicePassed && (
-                  <motion.div
-                    role="status"
-                    initial={{ opacity: 0, y: 6, scale: 0.98 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                    className="flex items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800"
-                  >
-                    <CheckCircle2
-                      className="h-4 w-4 shrink-0 text-emerald-600"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {currentWrongAttempts > 0
-                        ? t.practicePassedWithRetries(currentWrongAttempts)
-                        : t.practicePassed}
-                    </span>
-                  </motion.div>
-                )}
-                <ReviewControls
-                  card={currentCard}
-                  isFlipped={isFlipped}
-                  stage={stage}
-                  onFlip={handleFlip}
-                  onStartPractice={startPractice}
-                  onSkipToRate={handleSkipToRate}
-                  onRate={handleRate}
-                  uiLang={uiLang}
-                />
-              </>
-            )}
-          </motion.div>
-        </AnimatePresence>
+              {stage === 'rate' && practicePassed && (
+                <m.div
+                  role="status"
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800"
+                >
+                  <CheckCircle2
+                    className="h-4 w-4 shrink-0 text-emerald-600"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {currentWrongAttempts > 0
+                      ? t.practicePassedWithRetries(currentWrongAttempts)
+                      : t.practicePassed}
+                  </span>
+                </m.div>
+              )}
+              <ReviewControls
+                card={currentCard}
+                isFlipped={isFlipped}
+                stage={stage}
+                onFlip={handleFlip}
+                onStartPractice={startPractice}
+                onSkipToRate={handleSkipToRate}
+                onRate={handleRate}
+                uiLang={uiLang}
+              />
+            </>
+          )}
+        </m.div>
       ) : (
         <ReviewDoneState
           totalInitial={totalInitial}
