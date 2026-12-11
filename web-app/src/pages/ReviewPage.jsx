@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { CheckCircle2 } from 'lucide-react';
 import Flashcard from '../components/Flashcard';
 import ReviewControls from '../components/ReviewControls';
@@ -26,8 +27,11 @@ import { getTranslations } from '../utils/i18n';
 import { fetchPhonetic } from '../utils/phonetics';
 import { speakWord, stopSpeaking } from '../utils/speech';
 import {
+  SPELLING_MODES,
   getFillableIndices,
+  getSpellingMode,
   pickRandomBlankIndices,
+  setSpellingMode as saveSpellingMode,
 } from '../utils/wordFill';
 
 export default function ReviewPage({
@@ -38,7 +42,8 @@ export default function ReviewPage({
   onOpenSettings,
 }) {
   const [dueOnly, setDueOnly] = useState(true);
-  const [spellingDrill, setSpellingDrill] = useState(true);
+  const [spellingMode, setSpellingModeState] = useState(() => getSpellingMode());
+  const spellingEnabled = spellingMode !== SPELLING_MODES.OFF;
   const [queue, setQueue] = useState([]);
   const [totalInitial, setTotalInitial] = useState(0);
   const [reviewedCount, setReviewedCount] = useState(0);
@@ -234,29 +239,55 @@ export default function ReviewPage({
     setStage((prev) => {
       if (prev === 'practice') return prev;
       if (prev === 'front') {
-        return practicePassed || !spellingDrill ? 'rate' : 'back';
+        return practicePassed || !spellingEnabled ? 'rate' : 'back';
       }
       return 'front';
     });
-  }, [currentCard, practicePassed, spellingDrill]);
+  }, [currentCard, practicePassed, spellingEnabled]);
 
   const handleSkipToRate = useCallback(() => {
     if (!currentCard) return;
     setStage('rate');
   }, [currentCard]);
 
-  const handleToggleSpellingDrill = useCallback(() => {
-    setSpellingDrill((prev) => {
-      const next = !prev;
-      if (!next && stage === 'back') {
-        setStage('rate');
+  const handleChangeSpellingMode = useCallback(
+    (nextMode) => {
+      const saved = saveSpellingMode(nextMode);
+      setSpellingModeState(saved);
+      if (saved === SPELLING_MODES.OFF) {
+        if (stage === 'back' || stage === 'practice') {
+          setStage('rate');
+        }
+        return;
       }
-      return next;
-    });
-  }, [stage]);
+      if (
+        saved === SPELLING_MODES.FILL &&
+        stage === 'practice' &&
+        currentCard &&
+        blankIndices.length === 0
+      ) {
+        const cardWrongCount = wrongAttemptsById[currentCard.id] || 0;
+        setBlankIndices(pickRandomBlankIndices(currentCard.word, cardWrongCount));
+      }
+    },
+    [stage, currentCard, blankIndices.length, wrongAttemptsById]
+  );
 
   const startPractice = useCallback(() => {
     if (!currentCard) return;
+    if (spellingMode === SPELLING_MODES.OFF) {
+      setStage('rate');
+      return;
+    }
+    if (spellingMode === SPELLING_MODES.FULL) {
+      if (!String(currentCard.word || '').trim()) {
+        setPracticePassed(true);
+        setStage('rate');
+        return;
+      }
+      setStage('practice');
+      return;
+    }
     const fillable = getFillableIndices(currentCard.word);
     if (fillable.length === 0) {
       setPracticePassed(true);
@@ -270,7 +301,7 @@ export default function ReviewPage({
         : pickRandomBlankIndices(currentCard.word, cardWrongCount)
     );
     setStage('practice');
-  }, [currentCard, wrongAttemptsById]);
+  }, [currentCard, spellingMode, wrongAttemptsById]);
 
   const handleWrongRequeue = useCallback(() => {
     if (!currentCard) return;
@@ -429,7 +460,7 @@ export default function ReviewPage({
         currentLang={currentLang}
         uiLang={uiLang}
         dueOnly={dueOnly}
-        spellingDrill={spellingDrill}
+        spellingMode={spellingMode}
         lastSyncedAt={lastSyncedAt}
         loading={loading}
         apiUrl={apiUrl}
@@ -437,7 +468,7 @@ export default function ReviewPage({
           flushPendingUndo();
           setDueOnly(val);
         }}
-        onToggleSpellingDrill={handleToggleSpellingDrill}
+        onChangeSpellingMode={handleChangeSpellingMode}
         onReload={() => {
           flushPendingUndo();
           loadCards(dueOnly, { forceRefresh: true });
@@ -473,56 +504,69 @@ export default function ReviewPage({
           onRetry={() => loadCards(dueOnly, { forceRefresh: true })}
         />
       ) : currentCard ? (
-        <div className="space-y-5">
-          {stage === 'practice' ? (
-            <WordFillPractice
-              card={currentCard}
-              lang={currentLang}
-              uiLang={uiLang}
-              wrongAttempts={currentWrongAttempts}
-              blankIndices={blankIndices}
-              onWrongRequeue={handleWrongRequeue}
-              onSuccess={handlePracticeSuccess}
-              onBackToCard={handleBackToCard}
-            />
-          ) : (
-            <>
-              <Flashcard
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={`${currentCard.id}:${stage === 'practice' ? 'practice' : 'card'}`}
+            initial={{ opacity: 0, y: 12, scale: 0.99 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.99 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="space-y-5"
+          >
+            {stage === 'practice' ? (
+              <WordFillPractice
                 card={currentCard}
-                isFlipped={isFlipped}
-                onFlip={handleFlip}
                 lang={currentLang}
                 uiLang={uiLang}
+                mode={spellingMode}
+                wrongAttempts={currentWrongAttempts}
+                blankIndices={blankIndices}
+                onWrongRequeue={handleWrongRequeue}
+                onSuccess={handlePracticeSuccess}
+                onBackToCard={handleBackToCard}
               />
-              {stage === 'rate' && practicePassed && (
-                <div
-                  role="status"
-                  className="flex items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800"
-                >
-                  <CheckCircle2
-                    className="h-4 w-4 shrink-0 text-emerald-600"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {currentWrongAttempts > 0
-                      ? t.practicePassedWithRetries(currentWrongAttempts)
-                      : t.practicePassed}
-                  </span>
-                </div>
-              )}
-              <ReviewControls
-                card={currentCard}
-                isFlipped={isFlipped}
-                stage={stage}
-                onFlip={handleFlip}
-                onStartPractice={startPractice}
-                onSkipToRate={handleSkipToRate}
-                onRate={handleRate}
-                uiLang={uiLang}
-              />
-            </>
-          )}
-        </div>
+            ) : (
+              <>
+                <Flashcard
+                  card={currentCard}
+                  isFlipped={isFlipped}
+                  onFlip={handleFlip}
+                  lang={currentLang}
+                  uiLang={uiLang}
+                />
+                {stage === 'rate' && practicePassed && (
+                  <motion.div
+                    role="status"
+                    initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                    className="flex items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800"
+                  >
+                    <CheckCircle2
+                      className="h-4 w-4 shrink-0 text-emerald-600"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {currentWrongAttempts > 0
+                        ? t.practicePassedWithRetries(currentWrongAttempts)
+                        : t.practicePassed}
+                    </span>
+                  </motion.div>
+                )}
+                <ReviewControls
+                  card={currentCard}
+                  isFlipped={isFlipped}
+                  stage={stage}
+                  onFlip={handleFlip}
+                  onStartPractice={startPractice}
+                  onSkipToRate={handleSkipToRate}
+                  onRate={handleRate}
+                  uiLang={uiLang}
+                />
+              </>
+            )}
+          </motion.div>
+        </AnimatePresence>
       ) : (
         <ReviewDoneState
           totalInitial={totalInitial}

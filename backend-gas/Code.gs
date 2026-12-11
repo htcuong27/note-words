@@ -12,7 +12,7 @@
  * Sheet Columns (Row 1 Headers):
  *   A: id | B: word | C: meaning | D: context | E: sourceUrl | F: createdAt
  *   G: repetition | H: interval | I: easeFactor | J: nextReviewDate | K: lastReviewedAt
- *   L: phonetic | M: ownerEmail
+ *   L: phonetic | M: ownerEmail | N: partOfSpeech
  */
 
 const DEFAULT_LANG = "English";
@@ -31,6 +31,7 @@ const SHEET_HEADERS = [
   "lastReviewedAt",
   "phonetic",
   "ownerEmail",
+  "partOfSpeech",
 ];
 
 const DEFAULT_SM2 = {
@@ -74,7 +75,7 @@ function withScriptLock(fn) {
  * Expects JSON body (sent with Content-Type: text/plain;charset=utf-8 to avoid CORS preflight,
  * or application/json from server/curl):
  *   {
- *     action: "AUTH_ME" | "GET_WORDS" | "ADD_WORD" | "UPDATE_REVIEW" | "EDIT_WORD" | "DELETE_WORD",
+ *     action: "AUTH_ME" | "GET_WORDS" | "ADD_WORD" | "UPDATE_REVIEW" | "EDIT_WORD" | "DELETE_WORD" | "BACKFILL_POS",
  *     idToken?: "<google-id-token>",
  *     accessToken?: "<google-access-token>",
  *     lang?: "English",
@@ -183,6 +184,17 @@ function doPost(e) {
           action: action,
           lang: lang,
           deletedId: deletedId,
+        });
+      }
+
+      case "BACKFILL_POS": {
+        // Performs external POS lookups outside the lock and writes matched rows atomically under ScriptLock.
+        const backfillResult = handleBackfillPartOfSpeech(lang, payload, user.email);
+        return jsonResponse({
+          success: true,
+          action: action,
+          lang: lang,
+          data: backfillResult,
         });
       }
 

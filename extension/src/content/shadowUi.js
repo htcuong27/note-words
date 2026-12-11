@@ -1,5 +1,12 @@
 const HOST_ID = 'notewords-extension-shadow-host';
 
+function prefersReducedMotion() {
+  return (
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
 const SHADOW_STYLES = `
   :host {
     all: initial;
@@ -173,6 +180,8 @@ export function createShadowUi({
   let floatBtn = null;
   let toastEl = null;
   let toastTimer = null;
+  let toastTween = null;
+  let toolbarTween = null;
   let toastDuration = 3400;
   let toolbarVisible = false;
 
@@ -246,7 +255,7 @@ export function createShadowUi({
     toastEl.addEventListener('mouseleave', () => {
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => {
-        if (toastEl) toastEl.className = 'nw-toast';
+        hideToast();
       }, 1800);
     });
 
@@ -298,7 +307,25 @@ export function createShadowUi({
 
     toolbarEl.style.top = `${Math.round(top)}px`;
     toolbarEl.style.left = `${Math.round(left)}px`;
+
+    const wasVisible = toolbarVisible;
     toolbarVisible = true;
+
+    toolbarTween?.cancel();
+    toolbarTween = null;
+    if (!wasVisible && !prefersReducedMotion() && typeof toolbarEl.animate === 'function') {
+      toolbarTween = toolbarEl.animate(
+        [
+          { opacity: 0, transform: 'translateY(6px) scale(0.9)' },
+          { opacity: 1, transform: 'translateY(0) scale(1)' },
+        ],
+        {
+          duration: 210,
+          easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
+          fill: 'none',
+        }
+      );
+    }
   }
 
   function setSavingState() {
@@ -311,6 +338,8 @@ export function createShadowUi({
   function hideToolbar() {
     if (!toolbarVisible && !floatBtn?.disabled) return;
     toolbarVisible = false;
+    toolbarTween?.cancel();
+    toolbarTween = null;
     if (toolbarEl) {
       toolbarEl.classList.remove('visible');
     }
@@ -320,6 +349,34 @@ export function createShadowUi({
     }
   }
 
+  function hideToast() {
+    if (!toastEl) return;
+    toastTween?.cancel();
+    toastTween = null;
+    if (prefersReducedMotion() || typeof toastEl.animate !== 'function') {
+      toastEl.className = 'nw-toast';
+      return;
+    }
+    const anim = toastEl.animate(
+      [
+        { opacity: 1, transform: 'translateY(0)' },
+        { opacity: 0, transform: 'translateY(8px)' },
+      ],
+      {
+        duration: 180,
+        easing: 'cubic-bezier(0.4, 0, 1, 1)',
+        fill: 'forwards',
+      }
+    );
+    toastTween = anim;
+    anim.onfinish = () => {
+      if (toastTween === anim) {
+        toastTween = null;
+        if (toastEl) toastEl.className = 'nw-toast';
+      }
+    };
+  }
+
   function isVisible() {
     return toolbarVisible;
   }
@@ -327,6 +384,8 @@ export function createShadowUi({
   function showToast(message, variant = 'success') {
     ensureMounted();
     clearTimeout(toastTimer);
+    toastTween?.cancel();
+    toastTween = null;
     const isError = variant === 'error';
     toastEl.setAttribute('role', isError ? 'alert' : 'status');
     toastEl.setAttribute('aria-live', isError ? 'assertive' : 'polite');
@@ -334,10 +393,22 @@ export function createShadowUi({
     toastEl.className = `nw-toast visible ${variant}`;
     toastDuration = isError ? 5500 : 3400;
 
+    if (!prefersReducedMotion() && typeof toastEl.animate === 'function') {
+      toastTween = toastEl.animate(
+        [
+          { opacity: 0, transform: 'translateY(12px) scale(0.98)' },
+          { opacity: 1, transform: 'translateY(0) scale(1)' },
+        ],
+        {
+          duration: 230,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          fill: 'none',
+        }
+      );
+    }
+
     toastTimer = setTimeout(() => {
-      if (toastEl) {
-        toastEl.className = 'nw-toast';
-      }
+      hideToast();
     }, toastDuration);
   }
 

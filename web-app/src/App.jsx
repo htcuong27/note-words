@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { Loader2 } from 'lucide-react';
 import Navbar from './components/Navbar';
 import AuthGate from './components/AuthGate';
@@ -301,84 +302,101 @@ export default function App() {
   }, [isReady, apiUrl, authSession]);
 
   return (
-    <div data-ui-lang={uiLang} className="min-h-dvh bg-[#FAF8F4] text-stone-900">
-      <Navbar
-        activePage={activePage}
-        onNavigate={setActivePage}
-        uiLang={uiLang}
-        onChangeUiLang={handleChangeUiLang}
-        authSession={authSession}
-        onSignOut={handleSignOut}
-        showNavLinks={isReady}
-      />
+    <MotionConfig reducedMotion="user">
+      <div data-ui-lang={uiLang} className="min-h-dvh bg-[#FAF8F4] text-stone-900">
+        <Navbar
+          activePage={activePage}
+          onNavigate={setActivePage}
+          uiLang={uiLang}
+          onChangeUiLang={handleChangeUiLang}
+          authSession={authSession}
+          onSignOut={handleSignOut}
+          showNavLinks={isReady}
+        />
 
-      <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
-        {!isReady ? (
-          <AuthGate
-            authSession={authSession}
-            googleClientId={googleClientId}
-            uiLang={uiLang}
-            signingIn={signingIn}
-            connectingUrl={connectingUrl}
-            authError={authError}
-            onCredential={handleGoogleCredential}
-            onAuthError={setAuthError}
-            onSubmitGasUrl={handleCompleteGasSetup}
-            onSignOut={handleSignOut}
-          />
-        ) : (
-          <>
-            {activePage === 'review' && (
-              <ReviewPage
-                apiUrl={apiUrl}
-                currentLang={currentLang}
-                uiLang={uiLang}
-                userEmail={authSession?.email || ''}
-                onOpenSettings={() => setActivePage('settings')}
-              />
-            )}
-
-            <Suspense
-              fallback={
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="flex min-h-[240px] flex-col items-center justify-center gap-3 rounded-2xl border border-stone-200 bg-white text-stone-600"
-                >
-                  <Loader2
-                    className="h-7 w-7 animate-spin text-blue-700"
-                    aria-hidden="true"
-                  />
-                  <span className="sr-only">
-                    {getTranslations(uiLang).app.loadingView}
-                  </span>
-                </div>
-              }
+        <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
+          {!isReady ? (
+            <motion.div
+              key="auth-gate"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
             >
-              {activePage === 'list' && (
-                <VocabularyListPage
-                  apiUrl={apiUrl}
-                  currentLang={currentLang}
-                  uiLang={uiLang}
-                  onOpenSettings={() => setActivePage('settings')}
-                />
-              )}
+              <AuthGate
+                authSession={authSession}
+                googleClientId={googleClientId}
+                uiLang={uiLang}
+                signingIn={signingIn}
+                connectingUrl={connectingUrl}
+                authError={authError}
+                onCredential={handleGoogleCredential}
+                onAuthError={setAuthError}
+                onSubmitGasUrl={handleCompleteGasSetup}
+                onSignOut={handleSignOut}
+              />
+            </motion.div>
+          ) : (
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activePage}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              >
+                {activePage === 'review' && (
+                  <ReviewPage
+                    apiUrl={apiUrl}
+                    currentLang={currentLang}
+                    uiLang={uiLang}
+                    userEmail={authSession?.email || ''}
+                    onOpenSettings={() => setActivePage('settings')}
+                  />
+                )}
 
-              {activePage === 'settings' && (
-                <SettingsPage
-                  apiUrl={apiUrl}
-                  authSession={authSession}
-                  currentLang={currentLang}
-                  uiLang={uiLang}
-                  onChangeUiLang={handleChangeUiLang}
-                  onSaveSettings={handleSaveSettings}
-                  onSignOut={handleSignOut}
-                />
-              )}
-            </Suspense>
-          </>
-        )}
-      </main>
-    </div>
+                <Suspense
+                  fallback={
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="flex min-h-[240px] flex-col items-center justify-center gap-3 rounded-2xl border border-stone-200 bg-white text-stone-600"
+                    >
+                      <Loader2
+                        className="h-7 w-7 animate-spin text-blue-700"
+                        aria-hidden="true"
+                      />
+                      <span className="sr-only">
+                        {getTranslations(uiLang).app.loadingView}
+                      </span>
+                    </div>
+                  }
+                >
+                  {activePage === 'list' && (
+                    <VocabularyListPage
+                      apiUrl={apiUrl}
+                      currentLang={currentLang}
+                      uiLang={uiLang}
+                      onOpenSettings={() => setActivePage('settings')}
+                    />
+                  )}
+
+                  {activePage === 'settings' && (
+                    <SettingsPage
+                      apiUrl={apiUrl}
+                      authSession={authSession}
+                      currentLang={currentLang}
+                      uiLang={uiLang}
+                      onChangeUiLang={handleChangeUiLang}
+                      onSaveSettings={handleSaveSettings}
+                      onSignOut={handleSignOut}
+                    />
+                  )}
+                </Suspense>
+              </motion.div>
+            </AnimatePresence>
+          )}
+        </main>
+      </div>
+    </MotionConfig>
   );
 }

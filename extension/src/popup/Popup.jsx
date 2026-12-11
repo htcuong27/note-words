@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { isSpeechSupported, speakWord, stopSpeaking } from '../utils/speech';
 import { getPopupTranslations } from './i18n';
 import { getGasUrlValidationMessage } from './gasUrl';
@@ -310,82 +311,104 @@ export default function Popup() {
   );
   const isReady = isAuthenticated && isConfigured;
 
-  return (
-    <div className="w-[380px] bg-[#FAF8F4] text-stone-900">
-      <PopupHeader
-        view={view}
-        uiLang={uiLang}
-        t={t}
-        showSettingsButton={isReady}
-        onChangeUiLang={handleChangeUiLang}
-        onToggleSettings={() => {
-          setErrorMsg('');
-          setStatusMsg('');
-          setView((prev) => (prev === 'settings' ? 'words' : 'settings'));
-        }}
-      />
+  const activeViewKey = !isReady || view === 'words' ? 'words' : 'settings';
 
-      <div className="p-4">
-        {!isReady || view === 'words' ? (
-          <DueWordsView
-            loaded={loaded}
-            isConfigured={isConfigured}
-            isAuthenticated={isAuthenticated}
-            authSession={authSession}
-            signingIn={signingIn}
-            gasUrl={gasUrl}
-            gasInvalid={gasInvalid}
-            errorMsg={errorMsg}
-            dueWords={dueWords}
-            loadingWords={loadingWords}
-            wordsError={wordsError}
-            lastUpdatedAt={lastUpdatedAt}
-            showMeanings={showMeanings}
-            revealedIds={revealedIds}
-            speechAvailable={speechAvailable}
-            speakingId={speakingId}
-            sheetLang={sheetLang}
-            t={t}
-            onToggleShowMeanings={() => setShowMeanings((prev) => !prev)}
-            onRefresh={() =>
-              fetchDueWords(gasUrl, sheetLang, uiLang, { force: true })
-            }
-            onOpenSettings={() => setView('settings')}
-            onSignIn={handleSignIn}
-            onSignOut={handleSignOut}
-            onGasUrlChange={(val) => {
-              setGasUrl(val);
-              setErrorMsg('');
-            }}
-            onGasInvalidChange={setGasInvalid}
-            onSubmitGasUrl={handleSaveSettings}
-            onToggleReveal={toggleWordReveal}
-            onSpeak={handleSpeak}
-            onOpenWebApp={openWebAppTab}
-          />
-        ) : (
-          <SettingsView
-            loaded={loaded}
-            isConfigured={isConfigured}
-            gasUrl={gasUrl}
-            authSession={authSession}
-            gasInvalid={gasInvalid}
-            uiLang={uiLang}
-            statusMsg={statusMsg}
-            errorMsg={errorMsg}
-            t={t}
-            onBack={() => setView('words')}
-            onGasUrlChange={(val) => {
-              setGasUrl(val);
-              setStatusMsg('');
-            }}
-            onGasInvalidChange={setGasInvalid}
-            onChangeUiLang={handleChangeUiLang}
-            onSignOut={handleSignOut}
-            onSubmit={handleSaveSettings}
-          />
-        )}
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className="w-[380px] bg-[#FAF8F4] text-stone-900">
+        <PopupHeader
+          view={view}
+          uiLang={uiLang}
+          t={t}
+          showSettingsButton={isReady}
+          onChangeUiLang={handleChangeUiLang}
+          onToggleSettings={() => {
+            setErrorMsg('');
+            setStatusMsg('');
+            setView((prev) => (prev === 'settings' ? 'words' : 'settings'));
+          }}
+        />
+
+        <div className="p-4">
+          <AnimatePresence mode="wait" initial={false}>
+            {activeViewKey === 'words' ? (
+              <motion.div
+                key="words"
+                initial={{ opacity: 0, x: -8 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -8 }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <DueWordsView
+                  loaded={loaded}
+                  isConfigured={isConfigured}
+                  isAuthenticated={isAuthenticated}
+                  authSession={authSession}
+                  signingIn={signingIn}
+                  gasUrl={gasUrl}
+                  gasInvalid={gasInvalid}
+                  errorMsg={errorMsg}
+                  dueWords={dueWords}
+                  loadingWords={loadingWords}
+                  wordsError={wordsError}
+                  lastUpdatedAt={lastUpdatedAt}
+                  showMeanings={showMeanings}
+                  revealedIds={revealedIds}
+                  speechAvailable={speechAvailable}
+                  speakingId={speakingId}
+                  sheetLang={sheetLang}
+                  t={t}
+                  onToggleShowMeanings={() => setShowMeanings((prev) => !prev)}
+                  onRefresh={() =>
+                    fetchDueWords(gasUrl, sheetLang, uiLang, { force: true })
+                  }
+                  onOpenSettings={() => setView('settings')}
+                  onSignIn={handleSignIn}
+                  onSignOut={handleSignOut}
+                  onGasUrlChange={(val) => {
+                    setGasUrl(val);
+                    setErrorMsg('');
+                  }}
+                  onGasInvalidChange={setGasInvalid}
+                  onSubmitGasUrl={handleSaveSettings}
+                  onToggleReveal={toggleWordReveal}
+                  onSpeak={handleSpeak}
+                  onOpenWebApp={openWebAppTab}
+                />
+              </motion.div>
+            ) : (
+              <motion.div
+                key="settings"
+                initial={{ opacity: 0, x: 8 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 8 }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <SettingsView
+                  loaded={loaded}
+                  isConfigured={isConfigured}
+                  gasUrl={gasUrl}
+                  authSession={authSession}
+                  gasInvalid={gasInvalid}
+                  uiLang={uiLang}
+                  statusMsg={statusMsg}
+                  errorMsg={errorMsg}
+                  t={t}
+                  onBack={() => setView('words')}
+                  onGasUrlChange={(val) => {
+                    setGasUrl(val);
+                    setStatusMsg('');
+                  }}
+                  onGasInvalidChange={setGasInvalid}
+                  onChangeUiLang={handleChangeUiLang}
+                  onSignOut={handleSignOut}
+                  onSubmit={handleSaveSettings}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
       </div>
-    </div>
+    </MotionConfig>
   );
 }

@@ -14,6 +14,7 @@ const DEFAULT_VIEWPORT_HEIGHT = 640;
 const EMPTY_DRAFT = {
   word: '',
   phonetic: '',
+  partOfSpeech: '',
   meaning: '',
   context: '',
 };
@@ -38,6 +39,7 @@ export default function WordTable({
   onDelete,
   lang = 'English',
   uiLang = 'vi',
+  showStructure = false,
 }) {
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
@@ -247,6 +249,7 @@ export default function WordTable({
     setDraft({
       word: item.word || '',
       phonetic: item.phonetic || '',
+      partOfSpeech: item.partOfSpeech || '',
       meaning: item.meaning || '',
       context: item.context || '',
     });
@@ -270,6 +273,7 @@ export default function WordTable({
           id,
           word: cleanWordText(currentDraft.word),
           phonetic: currentDraft.phonetic.trim(),
+          partOfSpeech: currentDraft.partOfSpeech.trim(),
           meaning: currentDraft.meaning.trim(),
           context: currentDraft.context.trim(),
         });
@@ -375,6 +379,7 @@ export default function WordTable({
                 speechAvailable={speechAvailable}
                 lang={lang}
                 uiLang={uiLang}
+                showStructure={showStructure}
                 t={t}
                 onStartEdit={handleStartEdit}
                 onCancelEdit={handleCancelEdit}

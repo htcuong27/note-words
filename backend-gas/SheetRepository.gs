@@ -135,6 +135,25 @@ function findRowByWord(sheet, word, excludeId, userEmail) {
   return null;
 }
 
+function normalizePartOfSpeech(raw) {
+  if (raw === undefined || raw === null) return "";
+  const parts = String(raw)
+    .split(/[,;/|]+/)
+    .map(function (part) {
+      return part.trim().toLowerCase();
+    })
+    .filter(function (part) {
+      return part.length > 0;
+    });
+  const unique = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (unique.indexOf(parts[i]) === -1) {
+      unique.push(parts[i]);
+    }
+  }
+  return unique.slice(0, 4).join(", ");
+}
+
 function rowToObject(row) {
   return {
     id: String(row[0] || "").trim(),
@@ -155,6 +174,7 @@ function rowToObject(row) {
     ownerEmail: String(row[12] || "")
       .trim()
       .toLowerCase(),
+    partOfSpeech: normalizePartOfSpeech(row[13]),
   };
 }
 
@@ -175,6 +195,7 @@ function objectToRow(obj) {
     String(obj.ownerEmail || "")
       .trim()
       .toLowerCase(),
+    normalizePartOfSpeech(obj.partOfSpeech),
   ];
 }
 

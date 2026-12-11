@@ -1,17 +1,18 @@
 import { Keyboard, RefreshCw } from 'lucide-react';
 import { formatCacheAge } from '../../utils/i18n';
+import { SPELLING_MODES } from '../../utils/wordFill';
 
 export default function ReviewToolbar({
   t,
   currentLang,
   uiLang,
   dueOnly,
-  spellingDrill = true,
+  spellingMode = SPELLING_MODES.FILL,
   lastSyncedAt,
   loading,
   apiUrl,
   onChangeDueOnly,
-  onToggleSpellingDrill,
+  onChangeSpellingMode,
   onReload,
 }) {
   return (
@@ -60,23 +61,56 @@ export default function ReviewToolbar({
           </button>
         </div>
 
-        {onToggleSpellingDrill && (
-          <button
-            type="button"
-            onClick={onToggleSpellingDrill}
-            aria-pressed={spellingDrill}
-            title={
-              spellingDrill ? t.spellingDrillOnTitle : t.spellingDrillOffTitle
-            }
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
-              spellingDrill
-                ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100/80'
-                : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
-            }`}
+        {onChangeSpellingMode && (
+          <div
+            role="group"
+            aria-label={t.spellingModeGroupAria}
+            className="inline-flex items-center rounded-xl border border-stone-200 bg-white p-0.5 shadow-2xs"
           >
-            <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{t.spellingDrillLabel}</span>
-          </button>
+            <span
+              className="inline-flex items-center px-2 text-stone-500"
+              title={t.spellingDrillLabel}
+            >
+              <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            </span>
+            {[
+              {
+                value: SPELLING_MODES.OFF,
+                label: t.spellingModeOff,
+                title: t.spellingModeOffTitle,
+              },
+              {
+                value: SPELLING_MODES.FILL,
+                label: t.spellingModeFill,
+                title: t.spellingModeFillTitle,
+              },
+              {
+                value: SPELLING_MODES.FULL,
+                label: t.spellingModeFull,
+                title: t.spellingModeFullTitle,
+              },
+            ].map((opt) => {
+              const active = spellingMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => onChangeSpellingMode(opt.value)}
+                  aria-pressed={active}
+                  title={opt.title}
+                  className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                    active
+                      ? opt.value === SPELLING_MODES.OFF
+                        ? 'bg-stone-700 text-white shadow-2xs'
+                        : 'bg-amber-500 text-white shadow-2xs'
+                      : 'text-stone-700 hover:text-stone-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         )}
 
         <button

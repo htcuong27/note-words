@@ -1,3 +1,4 @@
+import { motion } from 'motion/react';
 import { REVIEW_OPTIONS, previewNextIntervals } from '../utils/sm2';
 import { getTranslations } from '../utils/i18n';
 
@@ -27,10 +28,18 @@ export default function ReviewControls({
 
   if (activeStage === 'front') {
     return (
-      <div className="space-y-2.5">
+      <motion.div
+        key="controls-front"
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+        className="space-y-2.5"
+      >
         <div className="flex justify-center">
-          <button
+          <motion.button
             type="button"
+            whileHover={{ y: -1 }}
+            whileTap={{ scale: 0.98 }}
             onClick={onFlip}
             className="inline-flex w-full max-w-sm cursor-pointer items-center justify-center gap-2 rounded-xl bg-blue-700 px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
@@ -38,7 +47,7 @@ export default function ReviewControls({
             <kbd className="rounded bg-blue-600/90 px-1.5 py-0.5 font-mono text-xs text-blue-50">
               Space
             </kbd>
-          </button>
+          </motion.button>
         </div>
         <p className="text-center text-xs text-stone-600">
           {t.shortcutsLabel}{' '}
@@ -47,16 +56,24 @@ export default function ReviewControls({
           <kbd className="font-mono font-medium text-stone-800">P</kbd>{' '}
           {t.pronounceLabel}
         </p>
-      </div>
+      </motion.div>
     );
   }
 
   if (activeStage === 'back') {
     return (
-      <div className="space-y-2.5">
+      <motion.div
+        key="controls-back"
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+        className="space-y-2.5"
+      >
         <div className="flex flex-wrap items-center justify-center gap-2.5">
-          <button
+          <motion.button
             type="button"
+            whileHover={{ y: -1 }}
+            whileTap={{ scale: 0.98 }}
             onClick={onStartPractice}
             className="inline-flex min-w-[200px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-blue-700 px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:max-w-xs"
           >
@@ -64,15 +81,17 @@ export default function ReviewControls({
             <kbd className="rounded bg-blue-600/90 px-1.5 py-0.5 font-mono text-xs text-blue-50">
               Enter
             </kbd>
-          </button>
+          </motion.button>
           {onSkipToRate && (
-            <button
+            <motion.button
               type="button"
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.98 }}
               onClick={onSkipToRate}
               className="inline-flex cursor-pointer items-center justify-center rounded-xl border border-stone-300 bg-white px-5 py-3.5 text-sm font-semibold text-stone-800 shadow-2xs transition-colors hover:border-stone-400 hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
             >
               {t.rateNow}
-            </button>
+            </motion.button>
           )}
         </div>
         <p className="text-center text-xs text-stone-600">
@@ -84,24 +103,39 @@ export default function ReviewControls({
           <kbd className="font-mono font-medium text-stone-800">Enter</kbd>{' '}
           {t.startPractice}
         </p>
-      </div>
+      </motion.div>
     );
   }
 
   const previews = previewNextIntervals(card, uiLang);
 
   return (
-    <div className="space-y-2.5">
+    <motion.div
+      key="controls-rate"
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+      className="space-y-2.5"
+    >
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
-        {REVIEW_OPTIONS.map((opt) => {
+        {REVIEW_OPTIONS.map((opt, idx) => {
           const primaryLabel = uiLang === 'en' ? opt.label : opt.viLabel;
           const secondaryLabel = uiLang === 'en' ? opt.enSubLabel : opt.label;
           return (
-            <button
+            <motion.button
               key={opt.key}
               type="button"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{
+                duration: 0.2,
+                delay: idx * 0.035,
+                ease: [0.22, 1, 0.36, 1],
+              }}
+              whileHover={{ y: -2 }}
+              whileTap={{ scale: 0.97 }}
               onClick={() => onRate(opt.quality)}
-              className={`group flex cursor-pointer flex-col items-center justify-center rounded-xl border px-3 py-3 transition-all active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 ${BUTTON_STYLES[opt.key]}`}
+              className={`group flex cursor-pointer flex-col items-center justify-center rounded-xl border px-3 py-3 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${BUTTON_STYLES[opt.key]}`}
             >
               <div className="flex items-center gap-1.5">
                 <span className="text-sm font-bold">{primaryLabel}</span>
@@ -112,7 +146,7 @@ export default function ReviewControls({
               <span className="nw-tabular mt-1 text-xs opacity-90">
                 {secondaryLabel} · {previews[opt.quality]}
               </span>
-            </button>
+            </motion.button>
           );
         })}
       </div>
@@ -122,6 +156,6 @@ export default function ReviewControls({
         <kbd className="font-mono font-medium text-stone-800">P</kbd>{' '}
         {t.pronounceLabel}
       </p>
-    </div>
+    </motion.div>
   );
 }

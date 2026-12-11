@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import gsap from 'gsap';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -9,29 +11,43 @@ import {
 import MaskedContext from './wordFill/MaskedContext';
 import WordBlankInputs from './wordFill/WordBlankInputs';
 import WrongAnswerFeedback from './wordFill/WrongAnswerFeedback';
+import PartOfSpeechBadge from './PartOfSpeechBadge';
 import { getTranslations } from '../utils/i18n';
 import { isSpeechSupported, speakWord, stopSpeaking } from '../utils/speech';
-import { checkFillAnswer, getFillableIndices } from '../utils/wordFill';
+import {
+  SPELLING_MODES,
+  checkFillAnswer,
+  checkFullWordAnswer,
+  getFillableIndices,
+} from '../utils/wordFill';
 
 export default function WordFillPractice({
   card,
   lang = 'English',
   uiLang = 'vi',
+  mode = SPELLING_MODES.FILL,
   wrongAttempts = 0,
   blankIndices = [],
   onWrongRequeue,
   onSuccess,
   onBackToCard,
 }) {
+  const isFullMode = mode === SPELLING_MODES.FULL;
   const [inputs, setInputs] = useState({});
+  const [fullInput, setFullInput] = useState('');
   const [failedWrongIndices, setFailedWrongIndices] = useState(null);
+  const [failedFullAnswer, setFailedFullAnswer] = useState(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const inputRefs = useRef({});
+  const fullInputRef = useRef(null);
+  const inputContainerRef = useRef(null);
   const continueBtnRef = useRef(null);
   const passedRef = useRef(false);
   const lastFocusedBlankIdxRef = useRef(null);
 
-  const isFailed = Array.isArray(failedWrongIndices);
+  const isFailed = isFullMode
+    ? failedFullAnswer !== null
+    : Array.isArray(failedWrongIndices);
   const wrongIndexSet = useMemo(
     () => new Set(failedWrongIndices || []),
     [failedWrongIndices]
@@ -50,17 +66,46 @@ export default function WordFillPractice({
 
   useEffect(() => {
     setInputs({});
+    setFullInput('');
     setFailedWrongIndices(null);
-    if (blankIndices.length > 0) {
+    setFailedFullAnswer(null);
+    if (isFullMode) {
+      requestAnimationFrame(() => {
+        fullInputRef.current?.focus();
+      });
+    } else if (blankIndices.length > 0) {
       const firstIdx = blankIndices[0];
       requestAnimationFrame(() => {
         inputRefs.current[firstIdx]?.focus();
       });
     }
-  }, [card?.id, blankIndices]);
+  }, [card?.id, blankIndices, isFullMode]);
 
   useEffect(() => {
     if (!isFailed) return;
+    const container = inputContainerRef.current;
+    const mm = gsap.matchMedia();
+    if (container) {
+      mm.add(
+        { reduceMotion: '(prefers-reduced-motion: reduce)' },
+        (context) => {
+          if (context.conditions.reduceMotion) return;
+          gsap
+            .timeline()
+            .to(container, { x: -8, duration: 0.055, ease: 'power2.inOut' })
+            .to(container, { x: 8, duration: 0.055, ease: 'power2.inOut' })
+            .to(container, { x: -5, duration: 0.05, ease: 'power2.inOut' })
+            .to(container, { x: 5, duration: 0.05, ease: 'power2.inOut' })
+            .to(container, {
+              x: 0,
+              duration: 0.06,
+              ease: 'power2.out',
+              clearProps: 'x',
+            });
+        }
+      );
+    }
+
     requestAnimationFrame(() => {
       continueBtnRef.current?.focus();
     });
@@ -71,12 +116,16 @@ export default function WordFillPractice({
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      mm.revert();
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [isFailed, onWrongRequeue]);
 
   useEffect(() => {
     passedRef.current = false;
     setFailedWrongIndices(null);
+    setFailedFullAnswer(null);
     return () => {
       setIsSpeaking(false);
       if (!passedRef.current) {
@@ -87,9 +136,10 @@ export default function WordFillPractice({
 
   if (!card) return null;
 
-  const allFilled =
-    blankIndices.length > 0 &&
-    blankIndices.every((idx) => String(inputs[idx] || '').trim().length > 0);
+  const allFilled = isFullMode
+    ? fullInput.trim().length > 0
+    : blankIndices.length > 0 &&
+      blankIndices.every((idx) => String(inputs[idx] || '').trim().length > 0);
 
   const tryAutoAdvance = (nextInputs) => {
     const filledAll =
@@ -114,6 +164,10 @@ export default function WordFillPractice({
     });
     if (isFailed) {
       continueBtnRef.current?.focus();
+      return;
+    }
+    if (isFullMode) {
+      fullInputRef.current?.focus();
       return;
     }
     const targetIdx =
@@ -221,6 +275,21 @@ export default function WordFillPractice({
     }
     if (!allFilled) return;
 
+    if (isFullMode) {
+      const { isCorrect, normalizedInput } = checkFullWordAnswer(
+        card.word,
+        fullInput
+      );
+      if (isCorrect) {
+        setFailedFullAnswer(null);
+        passedRef.current = true;
+        onSuccess?.();
+      } else {
+        setFailedFullAnswer(normalizedInput);
+      }
+      return;
+    }
+
     const { isCorrect, wrongIndices } = checkFillAnswer(
       card.word,
       blankIndices,
@@ -241,12 +310,14 @@ export default function WordFillPractice({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
         <span className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-2.5 py-1 font-semibold text-white">
           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-          {t.badge}
+          {isFullMode ? t.fullBadge : t.badge}
         </span>
 
         <div className="flex items-center gap-2">
           <span className="rounded-full bg-blue-50 px-2.5 py-1 font-semibold text-blue-700 ring-1 ring-inset ring-blue-200">
-            {t.blanksCount(blankIndices.length, totalFillable)}
+            {isFullMode
+              ? t.fullModeTag
+              : t.blanksCount(blankIndices.length, totalFillable)}
           </span>
           {wrongAttempts > 0 && (
             <span className="rounded-full bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 ring-1 ring-inset ring-rose-200">
@@ -258,7 +329,12 @@ export default function WordFillPractice({
 
       {/* Meaning + Speaker */}
       <div className="mt-6 text-center">
-        <div className="inline-flex items-center justify-center gap-2">
+        <div className="inline-flex flex-wrap items-center justify-center gap-2">
+          <PartOfSpeechBadge
+            partOfSpeech={card.partOfSpeech}
+            uiLang={uiLang}
+            size="md"
+          />
           <h2 className="text-xl font-bold text-stone-900 sm:text-2xl">
             {card.meaning || (
               <span className="italic text-stone-600">{flashT.noMeaning}</span>
@@ -287,34 +363,72 @@ export default function WordFillPractice({
           </p>
         )}
 
-        <p className="mt-5 text-xs font-medium text-slate-500">{t.instruction}</p>
+        <p className="mt-5 text-xs font-medium text-slate-500">
+          {isFullMode ? t.fullInstruction : t.instruction}
+        </p>
       </div>
 
-      {/* Underlined Letter Blanks Form */}
+      {/* Spelling Input Form */}
       <form onSubmit={handleSubmit} className="mt-4 space-y-5">
-        <WordBlankInputs
-          word={card.word}
-          blankIndices={blankIndices}
-          blankSet={blankSet}
-          inputs={inputs}
-          isFailed={isFailed}
-          wrongIndexSet={wrongIndexSet}
-          inputRefs={inputRefs}
-          lastFocusedBlankIdxRef={lastFocusedBlankIdxRef}
-          inputAria={t.inputAria}
-          onInputChange={handleInputChange}
-          onInputKeyDown={handleInputKeyDown}
-          onPaste={handlePaste}
-        />
+        <div ref={inputContainerRef}>
+          {isFullMode ? (
+            <div className="mx-auto max-w-md">
+              <input
+                ref={fullInputRef}
+                type="text"
+                value={fullInput}
+                disabled={isFailed}
+                onChange={(e) => setFullInput(e.target.value)}
+                placeholder={t.fullInputPlaceholder}
+                aria-label={t.fullInputAria}
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                className={`w-full rounded-xl border-2 px-4 py-3 text-center font-mono text-xl font-bold tracking-wide transition-colors focus:outline-none sm:text-2xl ${
+                  isFailed
+                    ? 'border-rose-300 bg-rose-50/70 text-rose-800'
+                    : 'border-stone-200 bg-[#FAF8F4] text-stone-900 placeholder:font-sans placeholder:text-base placeholder:font-normal placeholder:text-stone-400 focus:border-blue-600 focus:bg-white focus:ring-4 focus:ring-blue-500/15'
+                }`}
+              />
+            </div>
+          ) : (
+            <WordBlankInputs
+              word={card.word}
+              blankIndices={blankIndices}
+              blankSet={blankSet}
+              inputs={inputs}
+              isFailed={isFailed}
+              wrongIndexSet={wrongIndexSet}
+              inputRefs={inputRefs}
+              lastFocusedBlankIdxRef={lastFocusedBlankIdxRef}
+              inputAria={t.inputAria}
+              onInputChange={handleInputChange}
+              onInputKeyDown={handleInputKeyDown}
+              onPaste={handlePaste}
+            />
+          )}
+        </div>
 
-        {isFailed && (
-          <WrongAnswerFeedback
-            card={card}
-            lang={lang}
-            uiLang={uiLang}
-            t={t}
-          />
-        )}
+        <AnimatePresence>
+          {isFailed && (
+            <motion.div
+              key="wrong-feedback"
+              initial={{ opacity: 0, y: 8, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <WrongAnswerFeedback
+                card={card}
+                lang={lang}
+                uiLang={uiLang}
+                t={t}
+                userAnswer={isFullMode ? failedFullAnswer : ''}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           {!isFailed ? (

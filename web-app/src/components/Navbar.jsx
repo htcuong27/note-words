@@ -1,4 +1,5 @@
 import { BookOpen, Layers, LogOut, Settings } from 'lucide-react';
+import { motion } from 'motion/react';
 import { getTranslations } from '../utils/i18n';
 
 export default function Navbar({
@@ -56,14 +57,26 @@ export default function Navbar({
                       type="button"
                       aria-current={isCurrent ? 'page' : undefined}
                       onClick={() => onNavigate(item.id)}
-                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-2 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+                      className={`relative inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-2 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
                         isCurrent
-                          ? 'bg-white font-semibold text-blue-800 shadow-2xs ring-1 ring-inset ring-stone-200'
+                          ? 'font-semibold text-blue-800'
                           : 'font-medium text-stone-700 hover:bg-stone-200/60 hover:text-stone-900'
                       }`}
                     >
-                      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>{item.label}</span>
+                      {isCurrent && (
+                        <motion.span
+                          layoutId="nw-nav-active-pill"
+                          transition={{
+                            type: 'spring',
+                            stiffness: 480,
+                            damping: 36,
+                          }}
+                          className="absolute inset-0 rounded-xl bg-white shadow-2xs ring-1 ring-inset ring-stone-200"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <Icon className="relative z-10 h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span className="relative z-10">{item.label}</span>
                     </button>
                   </li>
                 );
@@ -77,30 +90,39 @@ export default function Navbar({
             aria-label={t.langGroupAria}
             className="inline-flex items-center rounded-xl border border-stone-200 bg-stone-100/90 p-0.5"
           >
-            <button
-              type="button"
-              onClick={() => onChangeUiLang('vi')}
-              aria-pressed={uiLang === 'vi'}
-              className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
-                uiLang === 'vi'
-                  ? 'nw-lang-active bg-blue-700 text-white shadow-2xs'
-                  : 'text-stone-700 hover:bg-stone-200/70'
-              }`}
-            >
-              VI
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeUiLang('en')}
-              aria-pressed={uiLang === 'en'}
-              className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
-                uiLang === 'en'
-                  ? 'nw-lang-active bg-blue-700 text-white shadow-2xs'
-                  : 'text-stone-700 hover:bg-stone-200/70'
-              }`}
-            >
-              EN
-            </button>
+            {[
+              { code: 'vi', label: 'VI' },
+              { code: 'en', label: 'EN' },
+            ].map((langOpt) => {
+              const active = uiLang === langOpt.code;
+              return (
+                <button
+                  key={langOpt.code}
+                  type="button"
+                  onClick={() => onChangeUiLang(langOpt.code)}
+                  aria-pressed={active}
+                  className={`relative cursor-pointer rounded-lg px-2.5 py-1 text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                    active
+                      ? 'nw-lang-active text-white'
+                      : 'text-stone-700 hover:bg-stone-200/70'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="nw-lang-active-pill"
+                      transition={{
+                        type: 'spring',
+                        stiffness: 520,
+                        damping: 36,
+                      }}
+                      className="absolute inset-0 rounded-lg bg-blue-700 shadow-2xs"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="relative z-10">{langOpt.label}</span>
+                </button>
+              );
+            })}
           </div>
 
           {authSession?.email && (

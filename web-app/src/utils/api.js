@@ -473,6 +473,7 @@ export async function addWord({
   context = '',
   sourceUrl = '',
   phonetic = '',
+  partOfSpeech = '',
   lang = getCurrentLang(),
 }) {
   const baseUrl = requireApiUrl();
@@ -491,6 +492,7 @@ export async function addWord({
       context: String(context || '').trim(),
       sourceUrl: String(sourceUrl || '').trim(),
       phonetic: String(phonetic || '').trim(),
+      partOfSpeech: String(partOfSpeech || '').trim(),
     },
     baseUrl
   );
@@ -579,6 +581,7 @@ export async function editWord({
   context,
   sourceUrl,
   phonetic,
+  partOfSpeech,
   lang = getCurrentLang(),
 }) {
   const baseUrl = requireApiUrl();
@@ -593,6 +596,7 @@ export async function editWord({
       context,
       sourceUrl,
       phonetic,
+      partOfSpeech,
     },
     baseUrl
   );
@@ -622,4 +626,47 @@ export async function deleteWord({ id, lang = getCurrentLang() }) {
   const cacheKey = buildCacheKey(baseUrl, lang);
   mutateWordsCache(cacheKey, (words) => words.filter((item) => item.id !== deletedId));
   return deletedId;
+}
+
+/**
+ * Batch-backfill `partOfSpeech` for existing English words missing POS.
+ */
+export async function backfillPartOfSpeech({
+  lang = getCurrentLang(),
+  limit = 20,
+  skipIds = [],
+} = {}) {
+  const baseUrl = requireApiUrl();
+  const json = await postGas(
+    {
+      action: 'BACKFILL_POS',
+      lang,
+      limit,
+      skipIds,
+    },
+    baseUrl
+  );
+  const result = json.data || {
+    updatedCount: 0,
+    checkedCount: 0,
+    remainingCount: 0,
+    skippedIds: [],
+    updatedItems: [],
+  };
+
+  if (Array.isArray(result.updatedItems) && result.updatedItems.length > 0) {
+    const posById = new Map(
+      result.updatedItems.map((entry) => [entry.id, entry.partOfSpeech])
+    );
+    const cacheKey = buildCacheKey(baseUrl, lang);
+    mutateWordsCache(cacheKey, (words) =>
+      words.map((item) =>
+        posById.has(item.id)
+          ? { ...item, partOfSpeech: posById.get(item.id) }
+          : item
+      )
+    );
+  }
+
+  return result;
 }

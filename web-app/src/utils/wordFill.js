@@ -3,6 +3,45 @@
  * Picks random character positions to hide and increases the blank count on wrong attempts.
  */
 
+export const SPELLING_MODE_STORAGE_KEY = 'NOTE_WORD_SPELLING_MODE';
+
+export const SPELLING_MODES = {
+  OFF: 'off',
+  FILL: 'fill',
+  FULL: 'full',
+};
+
+export function getSpellingMode() {
+  try {
+    const stored = localStorage.getItem(SPELLING_MODE_STORAGE_KEY);
+    if (
+      stored === SPELLING_MODES.OFF ||
+      stored === SPELLING_MODES.FILL ||
+      stored === SPELLING_MODES.FULL
+    ) {
+      return stored;
+    }
+    return SPELLING_MODES.FILL;
+  } catch {
+    return SPELLING_MODES.FILL;
+  }
+}
+
+export function setSpellingMode(mode) {
+  const valid =
+    mode === SPELLING_MODES.OFF ||
+    mode === SPELLING_MODES.FILL ||
+    mode === SPELLING_MODES.FULL
+      ? mode
+      : SPELLING_MODES.FILL;
+  try {
+    localStorage.setItem(SPELLING_MODE_STORAGE_KEY, valid);
+  } catch {
+    // Ignore storage errors
+  }
+  return valid;
+}
+
 export function isFillableChar(ch) {
   return /[\p{L}\p{N}]/u.test(ch);
 }
@@ -78,5 +117,19 @@ export function checkFillAnswer(word, blankIndices, userInputs) {
   return {
     isCorrect: wrongIndices.length === 0,
     wrongIndices,
+  };
+}
+
+export function checkFullWordAnswer(word, userInput) {
+  const expected = String(word || '').replace(/\s+/g, ' ').trim();
+  const normalizedInput = String(userInput || '').replace(/\s+/g, ' ').trim();
+  const isCorrect =
+    normalizedInput.length > 0 &&
+    normalizedInput.toLocaleLowerCase() === expected.toLocaleLowerCase();
+
+  return {
+    isCorrect,
+    normalizedInput,
+    expected,
   };
 }

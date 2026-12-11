@@ -1,7 +1,13 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { ExternalLink, RotateCw, Sparkles, Volume2 } from 'lucide-react';
+import { ExternalLink, Palette, RotateCw, Sparkles, Volume2 } from 'lucide-react';
+import ColoredContext from './ColoredContext';
+import PartOfSpeechBadge from './PartOfSpeechBadge';
 import PhoneticBadge from './PhoneticBadge';
 import { getTranslations } from '../utils/i18n';
+import {
+  getShowSentenceStructure,
+  setShowSentenceStructure,
+} from '../utils/sentenceStructure';
 import { isSpeechSupported, speakWord, stopSpeaking } from '../utils/speech';
 import { escapeRegExp } from '../utils/text';
 
@@ -57,6 +63,9 @@ export default function Flashcard({
   uiLang = 'vi',
 }) {
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [showStructure, setShowStructure] = useState(() =>
+    getShowSentenceStructure()
+  );
 
   useEffect(() => {
     return () => {
@@ -69,6 +78,15 @@ export default function Flashcard({
 
   const t = getTranslations(uiLang).flashcard;
   const speechAvailable = isSpeechSupported();
+  const isEnglish =
+    String(lang || 'English').trim().toLowerCase() === 'english' ||
+    String(lang || '').trim().toLowerCase() === 'en';
+  const canToggleStructure = isEnglish && Boolean(card.context);
+
+  const handleToggleStructure = (e) => {
+    e.stopPropagation();
+    setShowStructure((prev) => setShowSentenceStructure(!prev));
+  };
 
   const handleSpeak = (e) => {
     e.stopPropagation();
@@ -104,16 +122,35 @@ export default function Flashcard({
             isFlipped ? 'pointer-events-none' : ''
           }`}
         >
-          <div className="flex items-center justify-between text-xs font-medium text-stone-600">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-stone-600">
             <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 font-semibold text-amber-900 ring-1 ring-inset ring-amber-200/80">
               <Sparkles className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
               {t.frontBadge}
             </span>
-            <span className="nw-tabular text-stone-600">
-              {uiLang === 'en'
-                ? `Reviewed ${card.repetition ?? 0}×`
-                : `Đã ôn ${card.repetition ?? 0} lần`}
-            </span>
+            <div className="flex items-center gap-2">
+              {canToggleStructure && (
+                <button
+                  type="button"
+                  tabIndex={isFlipped ? -1 : 0}
+                  onClick={handleToggleStructure}
+                  aria-pressed={showStructure}
+                  title={showStructure ? t.structureOnTitle : t.structureOffTitle}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                    showStructure
+                      ? 'bg-blue-50 text-blue-800 ring-blue-200'
+                      : 'bg-stone-50 text-stone-600 ring-stone-200 hover:bg-stone-100 hover:text-stone-900'
+                  }`}
+                >
+                  <Palette className="h-3 w-3" aria-hidden="true" />
+                  <span>{t.structureToggleLabel}</span>
+                </button>
+              )}
+              <span className="nw-tabular text-stone-600">
+                {uiLang === 'en'
+                  ? `Reviewed ${card.repetition ?? 0}×`
+                  : `Đã ôn ${card.repetition ?? 0} lần`}
+              </span>
+            </div>
           </div>
 
           <div className="my-auto py-6 text-center">
@@ -138,7 +175,12 @@ export default function Flashcard({
                 </button>
               )}
             </div>
-            <div className="mt-2 min-h-[24px]">
+            <div className="mt-2 flex min-h-[24px] flex-wrap items-center justify-center gap-2">
+              <PartOfSpeechBadge
+                partOfSpeech={card.partOfSpeech}
+                uiLang={uiLang}
+                size="md"
+              />
               <PhoneticBadge
                 word={card.word}
                 phonetic={card.phonetic}
@@ -148,7 +190,19 @@ export default function Flashcard({
               />
             </div>
             <p className="mx-auto mt-4 max-w-xl text-base leading-relaxed text-stone-700 sm:text-lg">
-              “<HighlightedContext context={card.context} word={card.word} uiLang={uiLang} />”
+              {showStructure && canToggleStructure ? (
+                <ColoredContext
+                  context={card.context}
+                  word={card.word}
+                  uiLang={uiLang}
+                  showStructure
+                  showLegend
+                />
+              ) : (
+                <>
+                  “<HighlightedContext context={card.context} word={card.word} uiLang={uiLang} />”
+                </>
+              )}
             </p>
           </div>
 
@@ -179,15 +233,34 @@ export default function Flashcard({
             !isFlipped ? 'pointer-events-none' : ''
           }`}
         >
-          <div className="flex items-center justify-between text-xs font-medium text-stone-600">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-stone-600">
             <span className="inline-flex items-center gap-1 rounded-full bg-blue-700 px-2.5 py-1 font-semibold text-white">
               {t.backBadge}
             </span>
-            <span className="nw-tabular">
-              {uiLang === 'en'
-                ? `Interval: ${card.interval ?? 0}d · Next: ${card.nextReviewDate || t.today}`
-                : `Chu kỳ: ${card.interval ?? 0} ngày · Kế tiếp: ${card.nextReviewDate || t.today}`}
-            </span>
+            <div className="flex items-center gap-2">
+              {canToggleStructure && (
+                <button
+                  type="button"
+                  tabIndex={!isFlipped ? -1 : 0}
+                  onClick={handleToggleStructure}
+                  aria-pressed={showStructure}
+                  title={showStructure ? t.structureOnTitle : t.structureOffTitle}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                    showStructure
+                      ? 'bg-blue-50 text-blue-800 ring-blue-200'
+                      : 'bg-white text-stone-600 ring-stone-200 hover:bg-stone-100 hover:text-stone-900'
+                  }`}
+                >
+                  <Palette className="h-3 w-3" aria-hidden="true" />
+                  <span>{t.structureToggleLabel}</span>
+                </button>
+              )}
+              <span className="nw-tabular">
+                {uiLang === 'en'
+                  ? `Interval: ${card.interval ?? 0}d · Next: ${card.nextReviewDate || t.today}`
+                  : `Chu kỳ: ${card.interval ?? 0} ngày · Kế tiếp: ${card.nextReviewDate || t.today}`}
+              </span>
+            </div>
           </div>
 
           <div className="my-auto py-4 text-center">
@@ -212,7 +285,12 @@ export default function Flashcard({
                 </button>
               )}
             </div>
-            <div className="mt-1">
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5">
+              <PartOfSpeechBadge
+                partOfSpeech={card.partOfSpeech}
+                uiLang={uiLang}
+                size="sm"
+              />
               <PhoneticBadge
                 word={card.word}
                 phonetic={card.phonetic}
@@ -229,11 +307,21 @@ export default function Flashcard({
 
             {card.context && (
               <p className="mx-auto mt-4 max-w-xl rounded-xl bg-white px-4 py-3 text-sm leading-relaxed text-stone-700 ring-1 ring-stone-200/80 sm:text-base">
-                <HighlightedContext
-                  context={card.context}
-                  word={card.word}
-                  uiLang={uiLang}
-                />
+                {showStructure && canToggleStructure ? (
+                  <ColoredContext
+                    context={card.context}
+                    word={card.word}
+                    uiLang={uiLang}
+                    showStructure
+                    showLegend
+                  />
+                ) : (
+                  <HighlightedContext
+                    context={card.context}
+                    word={card.word}
+                    uiLang={uiLang}
+                  />
+                )}
               </p>
             )}
           </div>

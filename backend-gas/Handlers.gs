@@ -83,8 +83,19 @@ function handleAddWord(lang, payload, userEmail) {
     payload.phonetic !== undefined && payload.phonetic !== null
       ? String(payload.phonetic).trim()
       : "";
-  if (!phonetic) {
-    phonetic = fetchPhonetic(word, lang);
+  let partOfSpeech =
+    payload.partOfSpeech !== undefined && payload.partOfSpeech !== null
+      ? normalizePartOfSpeech(payload.partOfSpeech)
+      : "";
+
+  if (!phonetic || !partOfSpeech) {
+    const lexical = fetchWordLexicalInfo(word, lang);
+    if (!phonetic && lexical.phonetic) {
+      phonetic = lexical.phonetic;
+    }
+    if (!partOfSpeech && lexical.partOfSpeech) {
+      partOfSpeech = lexical.partOfSpeech;
+    }
   }
 
   return withScriptLock(function () {
@@ -116,6 +127,7 @@ function handleAddWord(lang, payload, userEmail) {
       lastReviewedAt: "",
       phonetic: phonetic,
       ownerEmail: String(userEmail || "").trim().toLowerCase(),
+      partOfSpeech: partOfSpeech,
     };
 
     const nextRow = sheet.getLastRow() + 1;
@@ -202,6 +214,7 @@ function handleUpdateReview(lang, payload, userEmail) {
     lastReviewedAt: lastReviewedAt,
     phonetic: current.phonetic,
     ownerEmail: normalizedOwner,
+    partOfSpeech: current.partOfSpeech,
   };
 
   // Format date columns (J:K) BEFORE writing and update only SM-2 columns (G:K)
@@ -296,9 +309,13 @@ function handleEditWord(lang, payload, userEmail) {
         ? String(payload.phonetic).trim()
         : current.phonetic,
     ownerEmail: normalizedOwner,
+    partOfSpeech:
+      payload.partOfSpeech !== undefined
+        ? normalizePartOfSpeech(payload.partOfSpeech)
+        : current.partOfSpeech,
   };
 
-  // Write only editable content columns (B:E and L if changed), leaving date & SM-2 columns untouched
+  // Write only editable content columns (B:E, L, and N if changed), leaving date & SM-2 columns untouched
   sheet
     .getRange(match.rowIndex, 2, 1, 4)
     .setValues([
@@ -309,6 +326,9 @@ function handleEditWord(lang, payload, userEmail) {
   }
   if (!current.ownerEmail && normalizedOwner) {
     sheet.getRange(match.rowIndex, 13).setValue(normalizedOwner);
+  }
+  if (updated.partOfSpeech !== current.partOfSpeech) {
+    sheet.getRange(match.rowIndex, 14).setValue(updated.partOfSpeech);
   }
   return updated;
 }
@@ -335,4 +355,112 @@ function handleDeleteWord(lang, payload, userEmail) {
 
   sheet.deleteRow(match.rowIndex);
   return id;
+}
+
+/**
+ * Batch-backfill `partOfSpeech` for existing English words owned by `userEmail`
+ * that currently have an empty `partOfSpeech` column.
+ */
+function handleBackfillPartOfSpeech(lang, payload, userEmail) {
+  if (!isEnglishLang(lang)) {
+    return {
+      updatedCount: 0,
+      checkedCount: 0,
+      remainingCount: 0,
+      skippedIds: [],
+      updatedItems: [],
+    };
+  }
+
+  const parsedLimit = Number(payload && payload.limit);
+  const limit = isFinite(parsedLimit)
+    ? Math.max(1, Math.min(50, Math.floor(parsedLimit)))
+    : 20;
+
+  const skipIdMap = {};
+  const rawSkipIds = Array.isArray(payload && payload.skipIds)
+    ? payload.skipIds
+    : [];
+  for (let i = 0; i < rawSkipIds.length; i++) {
+    const sid = String(rawSkipIds[i] || "").trim();
+    if (sid) skipIdMap[sid] = true;
+  }
+
+  const sheet = getOrCreateSheet(lang);
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) {
+    return {
+      updatedCount: 0,
+      checkedCount: 0,
+      remainingCount: 0,
+      skippedIds: [],
+      updatedItems: [],
+    };
+  }
+
+  const values = sheet
+    .getRange(2, 1, lastRow - 1, SHEET_HEADERS.length)
+    .getValues();
+  const candidates = [];
+  for (let i = 0; i < values.length; i++) {
+    const row = values[i];
+    if (!row[0] && !row[1]) continue;
+    const item = rowToObject(row);
+    if (!isRowOwnedByUser(item.ownerEmail, userEmail)) continue;
+    if (item.partOfSpeech || skipIdMap[item.id]) continue;
+    candidates.push(item);
+  }
+
+  const batch = candidates.slice(0, limit);
+  const remainingCount = Math.max(0, candidates.length - batch.length);
+  const foundById = {};
+  const skippedIds = [];
+
+  for (let i = 0; i < batch.length; i++) {
+    const item = batch[i];
+    const pos = fetchPartOfSpeech(item.word, lang);
+    if (pos) {
+      foundById[item.id] = pos;
+    } else {
+      skippedIds.push(item.id);
+    }
+  }
+
+  const foundIds = Object.keys(foundById);
+  const updatedItems = [];
+
+  if (foundIds.length > 0) {
+    withScriptLock(function () {
+      const lockedSheet = getOrCreateSheet(lang);
+      const lockedLastRow = lockedSheet.getLastRow();
+      if (lockedLastRow <= 1) return;
+
+      const currentRows = lockedSheet
+        .getRange(2, 1, lockedLastRow - 1, SHEET_HEADERS.length)
+        .getValues();
+
+      for (let i = 0; i < currentRows.length; i++) {
+        const row = currentRows[i];
+        const rowId = String(row[0] || "").trim();
+        if (!foundById[rowId]) continue;
+        if (!isRowOwnedByUser(row[12], userEmail)) continue;
+        if (normalizePartOfSpeech(row[13])) continue;
+
+        const posVal = foundById[rowId];
+        lockedSheet.getRange(i + 2, 14).setValue(posVal);
+        updatedItems.push({
+          id: rowId,
+          partOfSpeech: posVal,
+        });
+      }
+    });
+  }
+
+  return {
+    updatedCount: updatedItems.length,
+    checkedCount: batch.length,
+    remainingCount: remainingCount,
+    skippedIds: skippedIds,
+    updatedItems: updatedItems,
+  };
 }

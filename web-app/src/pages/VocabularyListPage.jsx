@@ -6,9 +6,10 @@ import {
   useRef,
   useState,
 } from 'react';
-import { AlertCircle, Loader2, RefreshCw, Search, Undo2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Loader2, Palette, RefreshCw, Search, Sparkles, Undo2 } from 'lucide-react';
 import WordTable from '../components/WordTable';
 import {
+  backfillPartOfSpeech,
   cleanWordText,
   deleteWord,
   editWord,
@@ -18,6 +19,12 @@ import {
 } from '../utils/api';
 import { isWordDue } from '../utils/sm2';
 import { formatCacheAge, getTranslations } from '../utils/i18n';
+import {
+  ROLE_ORDER,
+  ROLE_STYLES,
+  getShowSentenceStructure,
+  setShowSentenceStructure,
+} from '../utils/sentenceStructure';
 
 export default function VocabularyListPage({
   apiUrl,
@@ -33,10 +40,15 @@ export default function VocabularyListPage({
   const [actionError, setActionError] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [pendingDelete, setPendingDelete] = useState(null);
+  const [backfillState, setBackfillState] = useState(null); // null | { running, done, total, updated, notice }
+  const [showStructure, setShowStructure] = useState(() =>
+    getShowSentenceStructure()
+  );
   const deleteTimerRef = useRef(null);
   const pendingDeleteRef = useRef(null);
 
   const t = getTranslations(uiLang).list;
+  const structT = getTranslations(uiLang).sentenceStructure;
   const loadErrRef = useRef(t.loadErr);
   loadErrRef.current = t.loadErr;
   const wordsRef = useRef(words);
@@ -81,6 +93,19 @@ export default function VocabularyListPage({
     [words]
   );
 
+  const isEnglishSheet = useMemo(() => {
+    const l = String(currentLang || '').trim().toLowerCase();
+    return l === 'english' || l === 'en';
+  }, [currentLang]);
+
+  const missingPosCount = useMemo(
+    () =>
+      isEnglishSheet
+        ? words.filter((w) => !String(w.partOfSpeech || '').trim()).length
+        : 0,
+    [words, isEnglishSheet]
+  );
+
   const filteredWords = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
     return words.filter((item) => {
@@ -91,14 +116,91 @@ export default function VocabularyListPage({
       return (
         String(item.word || '').toLowerCase().includes(q) ||
         String(item.phonetic || '').toLowerCase().includes(q) ||
+        String(item.partOfSpeech || '').toLowerCase().includes(q) ||
         String(item.meaning || '').toLowerCase().includes(q) ||
         String(item.context || '').toLowerCase().includes(q)
       );
     });
   }, [words, deferredSearchQuery, filterMode]);
 
+  const handleBackfillPos = useCallback(async () => {
+    if (!apiUrl || !isEnglishSheet || backfillState?.running) return;
+    setActionError('');
+    const totalMissing = wordsRef.current.filter(
+      (w) => !String(w.partOfSpeech || '').trim()
+    ).length;
+    if (totalMissing === 0) return;
+
+    let checkedTotal = 0;
+    let updatedTotal = 0;
+    const skipIds = [];
+    setBackfillState({
+      running: true,
+      done: 0,
+      total: totalMissing,
+      updated: 0,
+      notice: '',
+    });
+
+    try {
+      while (true) {
+        const res = await backfillPartOfSpeech({
+          lang: currentLang,
+          limit: 20,
+          skipIds,
+        });
+
+        const batchUpdated = Array.isArray(res.updatedItems)
+          ? res.updatedItems
+          : [];
+        if (batchUpdated.length > 0) {
+          const posById = new Map(
+            batchUpdated.map((entry) => [entry.id, entry.partOfSpeech])
+          );
+          setWords((prev) =>
+            prev.map((item) =>
+              posById.has(item.id)
+                ? { ...item, partOfSpeech: posById.get(item.id) }
+                : item
+            )
+          );
+        }
+
+        if (Array.isArray(res.skippedIds)) {
+          skipIds.push(...res.skippedIds);
+        }
+
+        checkedTotal += Number(res.checkedCount) || 0;
+        updatedTotal += Number(res.updatedCount) || 0;
+
+        setBackfillState({
+          running: (Number(res.remainingCount) || 0) > 0 && (Number(res.checkedCount) || 0) > 0,
+          done: Math.min(totalMissing, checkedTotal),
+          total: totalMissing,
+          updated: updatedTotal,
+          notice: '',
+        });
+
+        if (!res.remainingCount || !res.checkedCount) {
+          break;
+        }
+      }
+
+      setBackfillState({
+        running: false,
+        done: checkedTotal,
+        total: totalMissing,
+        updated: updatedTotal,
+        notice: t.backfillPosDone(updatedTotal, checkedTotal),
+      });
+    } catch (err) {
+      setBackfillState(null);
+      setActionError(t.backfillPosErr(err.message));
+    }
+  }, [apiUrl, isEnglishSheet, backfillState?.running, currentLang, t]);
+
   const handleSaveEdit = useCallback(
-    async ({ id, word, phonetic, meaning, context }) => {
+    async ({ id, word, phonetic, partOfSpeech, meaning, context }) => {
       setActionError('');
       const cleanedWord = cleanWordText(word);
       const targetKey = normalizeWordKey(cleanedWord);
@@ -116,6 +218,7 @@ export default function VocabularyListPage({
           id,
           word: cleanedWord,
           phonetic,
+          partOfSpeech,
           meaning,
           context,
           lang: currentLang,
@@ -233,22 +336,65 @@ export default function VocabularyListPage({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            flushPendingDelete();
-            loadAllWords({ forceRefresh: true });
-          }}
-          disabled={loading || !apiUrl}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-medium text-stone-700 shadow-2xs transition-colors hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-blue-700 disabled:opacity-50"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-blue-700' : ''}`}
-            aria-hidden="true"
-          />
-          {t.refresh}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isEnglishSheet && apiUrl && (missingPosCount > 0 || backfillState?.running) && (
+            <button
+              type="button"
+              onClick={handleBackfillPos}
+              disabled={loading || backfillState?.running}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/80 px-3 py-2 text-xs font-semibold text-blue-800 shadow-2xs transition-colors hover:bg-blue-100/80 focus-visible:outline-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {backfillState?.running ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>{t.backfillPosRunning(backfillState.done, backfillState.total)}</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t.backfillPosBtn(missingPosCount)}</span>
+                </>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              flushPendingDelete();
+              loadAllWords({ forceRefresh: true });
+            }}
+            disabled={loading || !apiUrl || backfillState?.running}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-medium text-stone-700 shadow-2xs transition-colors hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-blue-700 disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-blue-700' : ''}`}
+              aria-hidden="true"
+            />
+            {t.refresh}
+          </button>
+        </div>
       </div>
+
+      {backfillState?.notice && !backfillState.running && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs font-medium text-emerald-900"
+        >
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+            {backfillState.notice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setBackfillState(null)}
+            className="cursor-pointer rounded px-1.5 py-0.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {pendingDelete && (
         <div
@@ -286,36 +432,76 @@ export default function VocabularyListPage({
             />
           </div>
 
-          <div
-            role="group"
-            aria-label={t.filterGroupAria}
-            className="inline-flex self-start rounded-xl border border-stone-200 bg-white p-0.5 shadow-2xs"
-          >
-            <button
-              type="button"
-              onClick={() => setFilterMode('all')}
-              aria-pressed={filterMode === 'all'}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
-                filterMode === 'all'
-                  ? 'bg-blue-700 text-white shadow-2xs'
-                  : 'text-stone-700 hover:text-stone-900'
-              }`}
+          <div className="flex flex-wrap items-center gap-2 self-start">
+            {isEnglishSheet && (
+              <button
+                type="button"
+                onClick={() =>
+                  setShowStructure((prev) => setShowSentenceStructure(!prev))
+                }
+                aria-pressed={showStructure}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                  showStructure
+                    ? 'border-blue-200 bg-blue-50 text-blue-800'
+                    : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50 hover:text-stone-900'
+                }`}
+              >
+                <Palette className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.structureToggleLabel}</span>
+              </button>
+            )}
+
+            <div
+              role="group"
+              aria-label={t.filterGroupAria}
+              className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 shadow-2xs"
             >
-              {t.filterAll(words.length)}
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterMode('due')}
-              aria-pressed={filterMode === 'due'}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
-                filterMode === 'due'
-                  ? 'bg-blue-700 text-white shadow-2xs'
-                  : 'text-stone-700 hover:text-stone-900'
-              }`}
-            >
-              {t.filterDue(dueCount)}
-            </button>
+              <button
+                type="button"
+                onClick={() => setFilterMode('all')}
+                aria-pressed={filterMode === 'all'}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                  filterMode === 'all'
+                    ? 'bg-blue-700 text-white shadow-2xs'
+                    : 'text-stone-700 hover:text-stone-900'
+                }`}
+              >
+                {t.filterAll(words.length)}
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterMode('due')}
+                aria-pressed={filterMode === 'due'}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                  filterMode === 'due'
+                    ? 'bg-blue-700 text-white shadow-2xs'
+                    : 'text-stone-700 hover:text-stone-900'
+                }`}
+              >
+                {t.filterDue(dueCount)}
+              </button>
+            </div>
           </div>
+        </div>
+      )}
+
+      {apiUrl && isEnglishSheet && showStructure && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-stone-200/90 bg-white px-3.5 py-2 text-xs font-medium text-stone-700 shadow-2xs">
+          {ROLE_ORDER.map((role) => {
+            const style = ROLE_STYLES[role];
+            return (
+              <span
+                key={role}
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 ring-1 ring-inset ${style.legendClass}`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${style.dotClass}`}
+                  aria-hidden="true"
+                />
+                <span>{structT[role]}</span>
+              </span>
+            );
+          })}
         </div>
       )}
 
@@ -372,6 +558,7 @@ export default function VocabularyListPage({
           onDelete={handleDelete}
           lang={currentLang}
           uiLang={uiLang}
+          showStructure={isEnglishSheet && showStructure}
         />
       )}
     </div>

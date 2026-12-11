@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'react';
+import gsap from 'gsap';
 import { CloudUpload } from 'lucide-react';
 
 export default function ReviewProgress({
@@ -7,6 +9,31 @@ export default function ReviewProgress({
   pendingSyncs,
   progressPercent,
 }) {
+  const barRef = useRef(null);
+  const tweenRef = useRef(null);
+
+  useEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+
+    const targetScale = Math.max(0, Math.min(1, Number(progressPercent || 0) / 100));
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    tweenRef.current?.kill();
+    tweenRef.current = gsap.to(bar, {
+      scaleX: targetScale,
+      duration: reduceMotion ? 0 : 0.45,
+      ease: 'power3.out',
+      overwrite: 'auto',
+    });
+
+    return () => {
+      tweenRef.current?.kill();
+    };
+  }, [progressPercent]);
+
   return (
     <div className="space-y-1.5">
       <div className="nw-tabular flex items-center justify-between text-xs text-stone-600">
@@ -42,8 +69,9 @@ export default function ReviewProgress({
         className="h-2 w-full overflow-hidden rounded-full bg-stone-200/90"
       >
         <div
-          className="h-full rounded-full bg-blue-700 transition-all duration-300"
-          style={{ width: `${progressPercent}%` }}
+          ref={barRef}
+          className="h-full w-full origin-left rounded-full bg-blue-700 will-change-transform"
+          style={{ transform: 'scaleX(0)' }}
         />
       </div>
     </div>

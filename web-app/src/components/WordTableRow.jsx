@@ -8,7 +8,9 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import ColoredContext from './ColoredContext';
 import { HighlightedContext } from './Flashcard';
+import PartOfSpeechBadge from './PartOfSpeechBadge';
 import PhoneticBadge from './PhoneticBadge';
 import { isWordDue } from '../utils/sm2';
 
@@ -25,6 +27,7 @@ const WordTableRow = memo(function WordTableRow({
   speechAvailable,
   lang,
   uiLang,
+  showStructure = false,
   t,
   onStartEdit,
   onCancelEdit,
@@ -72,13 +75,26 @@ const WordTableRow = memo(function WordTableRow({
               placeholder={t.editPhoneticPlaceholder}
               className="w-full min-w-[120px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-normal text-slate-700 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
             />
+            <input
+              type="text"
+              value={draft.partOfSpeech}
+              onChange={(e) => onDraftChange('partOfSpeech', e.target.value)}
+              aria-label={t.editPosAria}
+              placeholder={t.editPosPlaceholder}
+              className="w-full min-w-[120px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs font-normal text-slate-700 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+            />
           </div>
         ) : (
           <div className="space-y-1">
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="nw-headword text-base font-bold text-stone-900">
                 {item.word}
               </span>
+              <PartOfSpeechBadge
+                partOfSpeech={item.partOfSpeech}
+                uiLang={uiLang}
+                size="sm"
+              />
               {speechAvailable && (
                 <button
                   type="button"
@@ -156,11 +172,21 @@ const WordTableRow = memo(function WordTableRow({
           />
         ) : (
           <p className="leading-relaxed">
-            <HighlightedContext
-              context={item.context}
-              word={item.word}
-              uiLang={uiLang}
-            />
+            {showStructure && item.context ? (
+              <ColoredContext
+                context={item.context}
+                word={item.word}
+                uiLang={uiLang}
+                showStructure
+                showLegend={false}
+              />
+            ) : (
+              <HighlightedContext
+                context={item.context}
+                word={item.word}
+                uiLang={uiLang}
+              />
+            )}
           </p>
         )}
       </td>

@@ -19,63 +19,174 @@ function translateWord(text, lang) {
   }
 }
 
-/**
- * Best-effort English IPA phonetic lookup via Datamuse API (CMUdict, always HTTP 200).
- */
-function fetchPhonetic(text, lang) {
-  const normalizedLang = String(lang || DEFAULT_LANG).trim().toLowerCase();
-  if (normalizedLang !== "english" && normalizedLang !== "en") {
-    return "";
-  }
+const POS_ABBR_MAP = {
+  noun: "n",
+  verb: "v",
+  adjective: "adj",
+  adverb: "adv",
+  preposition: "prep",
+  conjunction: "conj",
+  pronoun: "pron",
+  interjection: "interj",
+  determiner: "det",
+  article: "det",
+  exclamation: "interj",
+  n: "n",
+  v: "v",
+  adj: "adj",
+  adv: "adv",
+  prep: "prep",
+  conj: "conj",
+  pron: "pron",
+  interj: "interj",
+  det: "det",
+};
 
-  const cleaned = String(text || "")
+function cleanEnglishLookupWord(text) {
+  return String(text || "")
     .trim()
     .replace(/^[.,!?;:"()[\]{}]+|[.,!?;:"()[\]{}]+$/g, "")
     .toLowerCase();
-  if (!cleaned || !/^[a-z'-]+$/.test(cleaned)) {
+}
+
+function isEnglishLang(lang) {
+  const normalizedLang = String(lang || DEFAULT_LANG).trim().toLowerCase();
+  return normalizedLang === "english" || normalizedLang === "en";
+}
+
+function formatPosList(rawTags) {
+  const unique = [];
+  for (let i = 0; i < rawTags.length; i++) {
+    const mapped = POS_ABBR_MAP[String(rawTags[i] || "").trim().toLowerCase()];
+    if (mapped && unique.indexOf(mapped) === -1) {
+      unique.push(mapped);
+    }
+    if (unique.length >= 3) break;
+  }
+  return unique.join(", ");
+}
+
+/**
+ * Fallback lookup via Free Dictionary API for richer POS tags (prep, conj, pron, interj, det, etc.).
+ */
+function fetchPartOfSpeechFromDictionary(cleanedWord) {
+  if (!cleanedWord || !/^[a-z'-]+$/.test(cleanedWord)) {
     return "";
   }
+  try {
+    const url =
+      "https://api.dictionaryapi.dev/api/v2/entries/en/" +
+      encodeURIComponent(cleanedWord);
+    const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    if (res.getResponseCode() !== 200) {
+      return "";
+    }
+    const entries = JSON.parse(res.getContentText());
+    if (!Array.isArray(entries) || entries.length === 0) return "";
+
+    const collected = [];
+    for (let i = 0; i < entries.length; i++) {
+      const meanings = entries[i] && entries[i].meanings;
+      if (!Array.isArray(meanings)) continue;
+      for (let j = 0; j < meanings.length; j++) {
+        if (meanings[j] && meanings[j].partOfSpeech) {
+          collected.push(meanings[j].partOfSpeech);
+        }
+      }
+    }
+    return formatPosList(collected);
+  } catch (err) {
+    Logger.log('Dictionary POS lookup failed for "' + cleanedWord + '": ' + err.message);
+    return "";
+  }
+}
+
+/**
+ * Best-effort English IPA + Part of Speech lookup via Datamuse API (`md=rp&ipa=1`),
+ * with Free Dictionary API fallback when Datamuse lacks a specific POS tag.
+ */
+function fetchWordLexicalInfo(text, lang) {
+  if (!isEnglishLang(lang)) {
+    return { phonetic: "", partOfSpeech: "" };
+  }
+
+  const cleaned = cleanEnglishLookupWord(text);
+  if (!cleaned || !/^[a-z'-]+$/.test(cleaned)) {
+    return { phonetic: "", partOfSpeech: "" };
+  }
+
+  let phonetic = "";
+  let partOfSpeech = "";
 
   try {
     const url =
       "https://api.datamuse.com/words?sp=" +
       encodeURIComponent(cleaned) +
-      "&md=r&ipa=1&max=1";
+      "&md=rp&ipa=1&max=1";
     const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
-    if (res.getResponseCode() !== 200) {
-      return "";
+    if (res.getResponseCode() === 200) {
+      const entries = JSON.parse(res.getContentText());
+      if (Array.isArray(entries) && entries.length > 0) {
+        const exact = entries.find(function (item) {
+          return (
+            item &&
+            typeof item.word === "string" &&
+            item.word.toLowerCase() === cleaned
+          );
+        });
+        if (exact && Array.isArray(exact.tags)) {
+          const ipaTag = exact.tags.find(function (tag) {
+            return typeof tag === "string" && tag.indexOf("ipa_pron:") === 0;
+          });
+          if (ipaTag) {
+            const ipa = ipaTag.slice("ipa_pron:".length).trim();
+            if (ipa) {
+              phonetic =
+                (ipa.charAt(0) === "/" && ipa.charAt(ipa.length - 1) === "/") ||
+                (ipa.charAt(0) === "[" && ipa.charAt(ipa.length - 1) === "]")
+                  ? ipa
+                  : "/" + ipa + "/";
+            }
+          }
+
+          const posTags = exact.tags.filter(function (tag) {
+            return (
+              tag === "n" ||
+              tag === "v" ||
+              tag === "adj" ||
+              tag === "adv"
+            );
+          });
+          partOfSpeech = formatPosList(posTags);
+        }
+      }
     }
-
-    const entries = JSON.parse(res.getContentText());
-    if (!Array.isArray(entries) || entries.length === 0) return "";
-
-    const exact = entries.find(function (item) {
-      return (
-        item &&
-        typeof item.word === "string" &&
-        item.word.toLowerCase() === cleaned
-      );
-    });
-    if (!exact || !Array.isArray(exact.tags)) return "";
-
-    const ipaTag = exact.tags.find(function (tag) {
-      return typeof tag === "string" && tag.indexOf("ipa_pron:") === 0;
-    });
-    if (!ipaTag) return "";
-
-    const ipa = ipaTag.slice("ipa_pron:".length).trim();
-    if (!ipa) return "";
-    if (
-      (ipa.charAt(0) === "/" && ipa.charAt(ipa.length - 1) === "/") ||
-      (ipa.charAt(0) === "[" && ipa.charAt(ipa.length - 1) === "]")
-    ) {
-      return ipa;
-    }
-    return "/" + ipa + "/";
   } catch (err) {
-    Logger.log('Phonetic lookup failed for "' + text + '": ' + err.message);
-    return "";
+    Logger.log('Lexical lookup failed for "' + text + '": ' + err.message);
   }
+
+  if (!partOfSpeech) {
+    partOfSpeech = fetchPartOfSpeechFromDictionary(cleaned);
+  }
+
+  return {
+    phonetic: phonetic,
+    partOfSpeech: partOfSpeech,
+  };
+}
+
+/**
+ * Best-effort English IPA phonetic lookup via Datamuse API.
+ */
+function fetchPhonetic(text, lang) {
+  return fetchWordLexicalInfo(text, lang).phonetic;
+}
+
+/**
+ * Best-effort English Part of Speech lookup.
+ */
+function fetchPartOfSpeech(text, lang) {
+  return fetchWordLexicalInfo(text, lang).partOfSpeech;
 }
 
 /**
