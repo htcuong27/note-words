@@ -16,6 +16,17 @@ out/
 coverage/
 *.local
 
+# Rust & Tauri macOS build outputs & local SQLite databases
+**/src-tauri/target/
+**/src-tauri/gen/schemas/
+*.dmg
+*.app/
+*.pkg
+*.xcarchive
+*.db
+*.db-wal
+*.db-shm
+
 # Chrome Extension packaging & private keys
 *.crx
 *.pem
@@ -80,6 +91,7 @@ Desktop.ini
 
 # Local AI / Coding Agents & Workflow state
 AGENTS.md
+PRODUCT.md
 CLAUDE.md
 CLAUDE.local.md
 .claude/

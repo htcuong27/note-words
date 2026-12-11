@@ -1,0 +1,483 @@
+import { memo, useCallback, useEffect, useState } from 'react';
+import {
+  Check,
+  Loader2,
+  Pencil,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react';
+import PhoneticBadge from './PhoneticBadge';
+import { api } from '../utils/tauriApi';
+import { getT } from '../utils/i18n';
+
+function isDueToday(nextReviewDate) {
+  if (!nextReviewDate) return true;
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return String(nextReviewDate).slice(0, 10) <= `${y}-${m}-${d}`;
+}
+
+const WordRow = memo(function WordRow({
+  w,
+  lang,
+  uiLang,
+  t,
+  isConfirmingDelete,
+  onSpeak,
+  onStartEdit,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
+}) {
+  const due = isDueToday(w.nextReviewDate);
+  return (
+    <tr className="transition-colors hover:bg-[var(--nw-bg)]/80">
+      <td className="px-4 py-3 align-top">
+        <div className="flex items-start gap-1.5">
+          <button
+            type="button"
+            onClick={() => onSpeak(w.word)}
+            aria-label={t.pronounceAria(w.word)}
+            className="flex min-h-7 min-w-7 shrink-0 cursor-pointer items-center justify-center rounded-md p-1.5 text-stone-400 hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700"
+            title={t.pronounceAria(w.word)}
+          >
+            <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="nw-headword nw-selectable break-words font-bold text-stone-900">
+                {w.word}
+              </span>
+              {w.partOfSpeech && (
+                <span className="rounded bg-stone-100 px-1.5 py-0.2 text-[10px] font-semibold text-stone-600">
+                  {w.partOfSpeech}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5">
+              <PhoneticBadge
+                word={w.word}
+                phonetic={w.phonetic}
+                lang={lang}
+                uiLang={uiLang}
+                compact
+              />
+            </div>
+          </div>
+        </div>
+      </td>
+
+      <td className="nw-selectable break-words px-4 py-3 align-top text-sm font-medium text-stone-800">
+        {w.meaning || '—'}
+      </td>
+
+      <td className="nw-selectable break-words px-4 py-3 align-top text-xs leading-relaxed text-stone-600">
+        {w.context || t.noContext}
+      </td>
+
+      <td className="px-4 py-3 align-top text-xs nw-tabular">
+        <span
+          className={`inline-flex rounded-full px-2 py-0.5 font-semibold ${
+            due
+              ? 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
+              : 'bg-stone-100 text-stone-600'
+          }`}
+        >
+          {w.nextReviewDate || t.dueBadge}
+        </span>
+      </td>
+
+      <td className="px-4 py-3 text-right align-top">
+        {isConfirmingDelete ? (
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onConfirmDelete(w.id)}
+              className="cursor-pointer rounded-lg bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-700 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-rose-600"
+            >
+              {t.delete}
+            </button>
+            <button
+              type="button"
+              onClick={onCancelDelete}
+              className="cursor-pointer rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] font-semibold text-stone-600 hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700"
+            >
+              {t.cancel}
+            </button>
+          </div>
+        ) : (
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onStartEdit(w)}
+              aria-label={`${t.edit} ${w.word}`}
+              className="flex min-h-7 min-w-7 cursor-pointer items-center justify-center rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700"
+              title={t.edit}
+            >
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onRequestDelete(w.id)}
+              aria-label={`${t.delete} ${w.word}`}
+              className="flex min-h-7 min-w-7 cursor-pointer items-center justify-center rounded-lg p-1.5 text-stone-500 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700"
+              title={t.delete}
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </td>
+    </tr>
+  );
+});
+
+export default function VocabularyView({
+  lang,
+  uiLang,
+  totalCount,
+  isCloudConnected,
+  refreshVersion,
+  onMutated,
+  onOpenQuickAdd,
+  onToast,
+}) {
+  const t = getT(uiLang).list;
+  const toasts = getT(uiLang).toasts;
+
+  const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [filterMode, setFilterMode] = useState('all'); // 'all' | 'due'
+  const [words, setWords] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 120);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  // Inline edit state
+  const [editingId, setEditingId] = useState(null);
+  const [editDraft, setEditDraft] = useState({});
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Confirm delete state
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [backfilling, setBackfilling] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    api
+      .listWords({
+        lang,
+        dueOnly: filterMode === 'due',
+        search: debouncedSearch,
+      })
+      .then((res) => {
+        if (!cancelled) setWords(res || []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang, filterMode, debouncedSearch, refreshVersion]);
+
+  const handleSpeak = useCallback(
+    (wordText) => {
+      api.speakWord(wordText, lang).catch(() => {});
+    },
+    [lang]
+  );
+
+  const startEdit = useCallback((w) => {
+    setConfirmDeleteId(null);
+    setEditingId(w.id);
+    setEditDraft({
+      word: w.word || '',
+      meaning: w.meaning || '',
+      phonetic: w.phonetic || '',
+      partOfSpeech: w.partOfSpeech || '',
+      context: w.context || '',
+      sourceUrl: w.sourceUrl || '',
+    });
+  }, []);
+
+  const handleSaveEdit = async (id) => {
+    if (!editDraft.word?.trim()) return;
+    setSavingEdit(true);
+    try {
+      await api.editWord({
+        id,
+        lang,
+        word: editDraft.word.trim(),
+        meaning: editDraft.meaning,
+        phonetic: editDraft.phonetic,
+        partOfSpeech: editDraft.partOfSpeech,
+        context: editDraft.context,
+        sourceUrl: editDraft.sourceUrl,
+      });
+      setEditingId(null);
+      onToast?.(toasts.wordUpdated);
+      onMutated?.();
+    } catch (err) {
+      onToast?.(String(err), 'error');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleDelete = async (id) => {
+    try {
+      await api.deleteWord(id, lang);
+      setConfirmDeleteId(null);
+      onToast?.(toasts.wordDeleted);
+      onMutated?.();
+    } catch (err) {
+      onToast?.(String(err), 'error');
+    }
+  };
+
+  const handleBackfillPos = async () => {
+    setBackfilling(true);
+    try {
+      const res = await api.backfillPos(20);
+      onToast?.(toasts.backfillDone(res.updatedCount, res.remainingCount));
+      onMutated?.();
+    } catch (err) {
+      onToast?.(String(err), 'error');
+    } finally {
+      setBackfilling(false);
+    }
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
+      {/* Search + Filter Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="relative min-w-[260px] flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-stone-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t.searchPlaceholder}
+            className="nw-selectable w-full rounded-xl border border-stone-200 bg-white py-2 pr-9 pl-10 text-sm text-stone-900 shadow-2xs placeholder:text-stone-400 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label={t.clearSearchAria}
+              className="absolute top-1/2 right-1.5 flex min-h-7 min-w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md p-1.5 text-stone-400 hover:bg-stone-100 hover:text-stone-700 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 text-xs font-semibold shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setFilterMode('all')}
+              className={`cursor-pointer rounded-lg px-3 py-1.5 transition-colors ${
+                filterMode === 'all'
+                  ? 'bg-stone-900 text-white'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              {t.allFilter}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode('due')}
+              className={`cursor-pointer rounded-lg px-3 py-1.5 transition-colors ${
+                filterMode === 'due'
+                  ? 'bg-blue-700 text-white'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              {t.dueFilter}
+            </button>
+          </div>
+
+          {isCloudConnected && (
+            <button
+              type="button"
+              onClick={handleBackfillPos}
+              disabled={backfilling}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-stone-700 shadow-2xs hover:bg-stone-50 disabled:opacity-60"
+            >
+              {backfilling ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5 text-blue-700" />
+              )}
+              <span>{backfilling ? t.backfilling : t.backfillPos}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenQuickAdd}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-blue-800"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t.addBtn}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Count summary */}
+      <div className="flex items-center justify-between text-xs font-medium text-stone-500 nw-tabular">
+        <span>{t.countLabel(words.length, totalCount)}</span>
+      </div>
+
+      {/* Table */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-xs">
+        <div className="min-h-0 flex-1 overflow-auto">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead className="sticky top-0 z-10 border-b border-stone-200 bg-[var(--nw-table-head)] text-xs font-semibold text-stone-600">
+              <tr>
+                <th className="w-[24%] px-4 py-3">{t.colWord}</th>
+                <th className="w-[22%] px-4 py-3">{t.colMeaning}</th>
+                <th className="w-[32%] px-4 py-3">{t.colContext}</th>
+                <th className="w-[12%] px-4 py-3">{t.colNextReview}</th>
+                <th className="w-[10%] px-4 py-3 text-right">{t.colActions}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-stone-100">
+              {loading && words.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-12 text-center text-stone-500">
+                    <Loader2 className="mx-auto h-5 w-5 animate-spin text-blue-700" />
+                  </td>
+                </tr>
+              ) : words.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-12 text-center text-sm text-stone-500">
+                    {t.emptySearch}
+                  </td>
+                </tr>
+              ) : (
+                words.map((w) => {
+                  const isEditing = editingId === w.id;
+
+                  if (isEditing) {
+                    return (
+                      <tr key={w.id} className="bg-blue-50/30">
+                        <td className="px-3 py-2.5 align-top">
+                          <input
+                            type="text"
+                            value={editDraft.word}
+                            onChange={(e) =>
+                              setEditDraft((d) => ({ ...d, word: e.target.value }))
+                            }
+                            className="nw-selectable mb-1.5 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-900 focus:border-blue-700 focus:outline-none"
+                          />
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              value={editDraft.phonetic}
+                              onChange={(e) =>
+                                setEditDraft((d) => ({ ...d, phonetic: e.target.value }))
+                              }
+                              placeholder="/IPA/"
+                              className="nw-selectable w-2/3 rounded-lg border border-stone-300 bg-white px-2 py-1 font-mono text-[11px] focus:border-blue-700 focus:outline-none"
+                            />
+                            <input
+                              type="text"
+                              value={editDraft.partOfSpeech}
+                              onChange={(e) =>
+                                setEditDraft((d) => ({
+                                  ...d,
+                                  partOfSpeech: e.target.value,
+                                }))
+                              }
+                              placeholder="POS"
+                              className="nw-selectable w-1/3 rounded-lg border border-stone-300 bg-white px-2 py-1 text-[11px] focus:border-blue-700 focus:outline-none"
+                            />
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 align-top">
+                          <textarea
+                            rows={2}
+                            value={editDraft.meaning}
+                            onChange={(e) =>
+                              setEditDraft((d) => ({ ...d, meaning: e.target.value }))
+                            }
+                            className="nw-selectable w-full resize-none rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-900 focus:border-blue-700 focus:outline-none"
+                          />
+                        </td>
+                        <td className="px-3 py-2.5 align-top">
+                          <textarea
+                            rows={2}
+                            value={editDraft.context}
+                            onChange={(e) =>
+                              setEditDraft((d) => ({ ...d, context: e.target.value }))
+                            }
+                            className="nw-selectable w-full resize-none rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-900 focus:border-blue-700 focus:outline-none"
+                          />
+                        </td>
+                        <td className="px-3 py-2.5 align-top text-xs text-stone-500 nw-tabular">
+                          {w.nextReviewDate || '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right align-top">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={savingEdit}
+                              onClick={() => handleSaveEdit(w.id)}
+                              className="cursor-pointer rounded-lg bg-blue-700 p-1.5 text-white hover:bg-blue-800 disabled:opacity-60"
+                              title={t.save}
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingId(null)}
+                              className="cursor-pointer rounded-lg border border-stone-200 bg-white p-1.5 text-stone-600 hover:bg-stone-100"
+                              title={t.cancel}
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  return (
+                    <WordRow
+                      key={w.id}
+                      w={w}
+                      lang={lang}
+                      uiLang={uiLang}
+                      t={t}
+                      isConfirmingDelete={confirmDeleteId === w.id}
+                      onSpeak={handleSpeak}
+                      onStartEdit={startEdit}
+                      onRequestDelete={setConfirmDeleteId}
+                      onConfirmDelete={handleDelete}
+                      onCancelDelete={() => setConfirmDeleteId(null)}
+                    />
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

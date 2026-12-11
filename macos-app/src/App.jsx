@@ -1,0 +1,407 @@
+import { useCallback, useEffect, useState } from 'react';
+import TitlebarNav from './components/TitlebarNav';
+import AuthGate from './components/AuthGate';
+import ReviewView from './components/ReviewView';
+import VocabularyView from './components/VocabularyView';
+import SettingsView from './components/SettingsView';
+import QuickAddModal from './components/QuickAddModal';
+import { api, subscribeTauriEvent } from './utils/tauriApi';
+import { getT } from './utils/i18n';
+
+const OFFLINE_MODE_KEY = 'NOTE_WORD_MACOS_OFFLINE_MODE';
+
+function readOfflineMode() {
+  try {
+    return localStorage.getItem(OFFLINE_MODE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeOfflineMode(enabled) {
+  try {
+    if (enabled) {
+      localStorage.setItem(OFFLINE_MODE_KEY, '1');
+    } else {
+      localStorage.removeItem(OFFLINE_MODE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState('review');
+  const [appState, setAppState] = useState(null);
+  const [allWords, setAllWords] = useState([]);
+  const [dueWords, setDueWords] = useState([]);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [quickAddInitial, setQuickAddInitial] = useState(null);
+  const [syncing, setSyncing] = useState(false);
+  const [toast, setToast] = useState(null);
+
+  const [offlineMode, setOfflineMode] = useState(() => readOfflineMode());
+  const [signingIn, setSigningIn] = useState(false);
+  const [connectingUrl, setConnectingUrl] = useState(false);
+  const [authError, setAuthError] = useState('');
+
+  const uiLang = appState?.config?.uiLang === 'en' ? 'en' : 'vi';
+  const lang = appState?.config?.lang || 'English';
+  const spellingMode = appState?.config?.spellingMode || 'fill';
+  const authSession = appState?.authSession || null;
+  const isCloudConnected = Boolean(appState?.stats?.isCloudConnected);
+  const googleClientId = (
+    appState?.config?.googleClientId ||
+    import.meta.env.VITE_GOOGLE_CLIENT_ID ||
+    ''
+  ).trim();
+
+  const isAuthenticated = Boolean(
+    authSession &&
+      (authSession.sessionToken ||
+        authSession.idToken ||
+        authSession.accessToken)
+  );
+  const isReady = offlineMode || (isAuthenticated && Boolean(appState?.config?.gasUrl));
+
+  const showToast = useCallback((message, tone = 'info') => {
+    setToast({ message, tone, id: Date.now() });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    document.documentElement.lang = uiLang;
+  }, [uiLang]);
+
+  const reloadLocalData = useCallback(async () => {
+    const state = await api.getAppState();
+    setAppState(state);
+    const currentLang = state?.config?.lang || 'English';
+    const [all, due] = await Promise.all([
+      api.listWords({ lang: currentLang, dueOnly: false }),
+      api.listWords({ lang: currentLang, dueOnly: true }),
+    ]);
+    setAllWords(all || []);
+    setDueWords(due || []);
+    setRefreshVersion((v) => v + 1);
+    return state;
+  }, []);
+
+  const handleSyncNow = useCallback(async () => {
+    setSyncing(true);
+    try {
+      const res = await api.syncWithCloud();
+      await reloadLocalData();
+      if (res.source === 'cloud') {
+        const toasts = getT(uiLang).toasts;
+        showToast(toasts.syncSuccess(res.words.length, res.pushedOps));
+      }
+    } catch (err) {
+      showToast(String(err), 'error');
+    } finally {
+      setSyncing(false);
+    }
+  }, [reloadLocalData, showToast, uiLang]);
+
+  // Initial load (instant from Rust SQLite, then silent session renewal + background cloud sync)
+  useEffect(() => {
+    let active = true;
+    reloadLocalData()
+      .then(async (st) => {
+        if (!active || !st?.stats?.isCloudConnected) return;
+        const renewed = await api.renewSessionIfNeeded().catch(() => null);
+        if (active && renewed) {
+          setAppState(renewed);
+        }
+        api
+          .syncWithCloud()
+          .then(() => {
+            if (active) reloadLocalData();
+          })
+          .catch(() => {});
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [reloadLocalData]);
+
+  // Subscribe to native macOS Tray / Global Hotkey / Capture Pill events
+  useEffect(() => {
+    const unlistenQuickAdd = subscribeTauriEvent('notewords:quick-add', (payload) => {
+      if (!isReady) return;
+      if (payload && typeof payload === 'object' && payload.word) {
+        setQuickAddInitial({
+          word: String(payload.word || ''),
+          context: String(payload.context || ''),
+        });
+      } else {
+        setQuickAddInitial(null);
+      }
+      setQuickAddOpen(true);
+    });
+    const unlistenSync = subscribeTauriEvent('notewords:sync-now', () => {
+      if (isCloudConnected) handleSyncNow();
+    });
+    const unlistenWordsChanged = subscribeTauriEvent('notewords:words-changed', () => {
+      reloadLocalData();
+    });
+    return () => {
+      unlistenQuickAdd();
+      unlistenSync();
+      unlistenWordsChanged();
+    };
+  }, [handleSyncNow, isCloudConnected, isReady, reloadLocalData]);
+
+  // In-app macOS keyboard shortcuts (Cmd+N, Cmd+1/2/3, Cmd+,, Cmd+R)
+  useEffect(() => {
+    if (!isReady) return;
+    const onKeyDown = (e) => {
+      if (!e.metaKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'n') {
+        e.preventDefault();
+        setQuickAddOpen(true);
+      } else if (key === '1') {
+        e.preventDefault();
+        setActiveTab('review');
+      } else if (key === '2') {
+        e.preventDefault();
+        setActiveTab('list');
+      } else if (key === '3' || e.key === ',') {
+        e.preventDefault();
+        setActiveTab('settings');
+      } else if (key === 'r') {
+        e.preventDefault();
+        if (isCloudConnected) handleSyncNow();
+        else reloadLocalData();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleSyncNow, isCloudConnected, isReady, reloadLocalData]);
+
+  const handleToggleUiLang = async (nextLang) => {
+    if (!appState?.config) return;
+    const next = await api.saveConfig({ ...appState.config, uiLang: nextLang });
+    setAppState(next);
+    if (next?.stats?.isCloudConnected) {
+      api.syncProfileToCloud(import.meta.env.VITE_PROFILE_API_URL || '').catch(() => {});
+    }
+  };
+
+  const handleChangeSpellingMode = async (nextMode) => {
+    if (!appState?.config) return;
+    const next = await api.saveConfig({ ...appState.config, spellingMode: nextMode });
+    setAppState(next);
+  };
+
+  const handleQuickAddSubmit = async (input) => {
+    const saved = await api.addWord({ ...input, lang });
+    showToast(getT(uiLang).toasts.wordAdded(saved.word));
+    await reloadLocalData();
+  };
+
+  const handleGoogleSignIn = useCallback(
+    async (overrideClientId) => {
+      const clientId = String(overrideClientId || googleClientId || '').trim();
+      setSigningIn(true);
+      setAuthError('');
+      try {
+        const redirectPort = Number(import.meta.env.VITE_GOOGLE_REDIRECT_PORT) || undefined;
+        const profileApiUrl = import.meta.env.VITE_PROFILE_API_URL || undefined;
+        const next = await api.signInWithGoogleOAuth(
+          clientId,
+          appState?.config?.gasUrl || '',
+          { redirectPort, profileApiUrl }
+        );
+        writeOfflineMode(false);
+        setOfflineMode(false);
+        setAppState(next);
+
+        if (next?.stats?.isCloudConnected) {
+          setActiveTab('review');
+          showToast(getT(next?.config?.uiLang || uiLang).toasts.signedInOk(next?.authSession?.email));
+          handleSyncNow();
+        }
+      } catch (err) {
+        setAuthError(String(err) || getT(uiLang).auth.signInFailed);
+      } finally {
+        setSigningIn(false);
+      }
+    },
+    [appState?.config?.gasUrl, googleClientId, handleSyncNow, showToast, uiLang]
+  );
+
+  const handleCompleteGasSetup = useCallback(
+    async (rawUrl) => {
+      setConnectingUrl(true);
+      setAuthError('');
+      try {
+        const profileApiUrl = import.meta.env.VITE_PROFILE_API_URL || undefined;
+        const next = await api.completeGasSetup(rawUrl, profileApiUrl);
+        writeOfflineMode(false);
+        setOfflineMode(false);
+        setAppState(next);
+        setActiveTab('review');
+        showToast(getT(uiLang).toasts.testOk(next?.authSession?.email));
+        handleSyncNow();
+      } catch (err) {
+        setAuthError(String(err));
+      } finally {
+        setConnectingUrl(false);
+      }
+    },
+    [handleSyncNow, showToast, uiLang]
+  );
+
+  const handleSignOut = useCallback(async () => {
+    const next = await api.signOut(false);
+    writeOfflineMode(false);
+    setOfflineMode(false);
+    setAuthError('');
+    setAppState(next);
+    await reloadLocalData();
+  }, [reloadLocalData]);
+
+  const handleContinueOffline = useCallback(() => {
+    writeOfflineMode(true);
+    setOfflineMode(true);
+    setAuthError('');
+    setActiveTab('review');
+  }, []);
+
+  const handleOpenSignIn = useCallback(() => {
+    writeOfflineMode(false);
+    setOfflineMode(false);
+    setAuthError('');
+  }, []);
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-[var(--nw-bg)] text-stone-900">
+      <TitlebarNav
+        activeTab={activeTab}
+        onNavigate={setActiveTab}
+        uiLang={uiLang}
+        onToggleUiLang={handleToggleUiLang}
+        dueCount={dueWords.length}
+        isCloudConnected={isCloudConnected}
+        syncing={syncing}
+        onSync={handleSyncNow}
+        onOpenQuickAdd={() => setQuickAddOpen(true)}
+        authSession={authSession}
+        onSignOut={handleSignOut}
+        onOpenSignIn={handleOpenSignIn}
+        showNavLinks={isReady}
+      />
+
+      <main
+        className={`min-h-0 flex-1 px-6 py-6 ${
+          isReady && activeTab === 'list'
+            ? 'flex flex-col overflow-hidden'
+            : 'overflow-y-auto'
+        }`}
+      >
+        <div
+          className={`mx-auto w-full max-w-5xl ${
+            isReady && activeTab === 'list' ? 'flex min-h-0 flex-1 flex-col' : ''
+          }`}
+        >
+          {appState === null ? null : !isReady ? (
+            <AuthGate
+              authSession={authSession}
+              googleClientId={googleClientId}
+              uiLang={uiLang}
+              signingIn={signingIn}
+              connectingUrl={connectingUrl}
+              authError={authError}
+              onSignInGoogle={handleGoogleSignIn}
+              onClearError={() => setAuthError('')}
+              onSubmitGasUrl={handleCompleteGasSetup}
+              onSignOut={handleSignOut}
+              onContinueOffline={handleContinueOffline}
+            />
+          ) : (
+            <>
+              {activeTab === 'review' && (
+                <ReviewView
+                  allWords={allWords}
+                  dueWords={dueWords}
+                  lang={lang}
+                  uiLang={uiLang}
+                  spellingMode={spellingMode}
+                  onChangeSpellingMode={handleChangeSpellingMode}
+                  onReviewed={reloadLocalData}
+                  onOpenQuickAdd={() => setQuickAddOpen(true)}
+                />
+              )}
+
+              {activeTab === 'list' && (
+                <VocabularyView
+                  lang={lang}
+                  uiLang={uiLang}
+                  totalCount={allWords.length}
+                  isCloudConnected={isCloudConnected}
+                  refreshVersion={refreshVersion}
+                  onMutated={reloadLocalData}
+                  onOpenQuickAdd={() => setQuickAddOpen(true)}
+                  onToast={showToast}
+                />
+              )}
+
+              {activeTab === 'settings' && (
+                <SettingsView
+                  appState={appState}
+                  uiLang={uiLang}
+                  syncing={syncing}
+                  onStateUpdated={(next) => {
+                    setAppState(next);
+                    reloadLocalData();
+                  }}
+                  onSyncNow={handleSyncNow}
+                  onSignOut={handleSignOut}
+                  onToast={showToast}
+                />
+              )}
+            </>
+          )}
+        </div>
+      </main>
+
+      <QuickAddModal
+        open={quickAddOpen}
+        uiLang={uiLang}
+        initialData={quickAddInitial}
+        onClose={() => {
+          setQuickAddOpen(false);
+          setQuickAddInitial(null);
+        }}
+        onSubmit={handleQuickAddSubmit}
+      />
+
+      {toast && (
+        <div
+          role={toast.tone === 'error' ? 'alert' : 'status'}
+          aria-live={toast.tone === 'error' ? 'assertive' : 'polite'}
+          className="pointer-events-none fixed right-5 bottom-5 z-50 max-w-md"
+        >
+          <div
+            className={`break-words rounded-xl border px-4 py-2.5 text-xs font-semibold shadow-lg ${
+              toast.tone === 'error'
+                ? 'border-rose-200 bg-rose-50 text-rose-800'
+                : 'border-stone-200 bg-stone-900 text-white'
+            }`}
+          >
+            {toast.message}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

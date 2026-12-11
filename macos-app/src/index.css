@@ -1,0 +1,105 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "New York", "Source Serif 4", Georgia, Cambria, ui-serif, serif;
+  --font-mono: "SF Mono", "JetBrains Mono", Menlo, ui-monospace, monospace;
+}
+
+:root {
+  --nw-bg: #faf8f4;
+  --nw-surface: #ffffff;
+  --nw-surface-muted: #f3efe8;
+  --nw-table-head: #f6f2ea;
+  --nw-border: #e5dfd5;
+  --nw-ink: #1c1917;
+  --nw-ink-muted: #57534e;
+  --nw-accent: #1d4ed8;
+  accent-color: var(--nw-accent);
+  caret-color: var(--nw-accent);
+  color-scheme: light;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--nw-bg);
+  color: var(--nw-ink);
+  font-family: var(--font-sans);
+}
+
+.nw-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.nw-headword {
+  font-family: var(--font-serif);
+  letter-spacing: -0.02em;
+}
+
+.nw-selectable {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Warm subtle macOS scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #d6cfc2;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #a8a29e;
+}
+
+/* 3D Flashcard flip */
+.flashcard-scene {
+  perspective: 1200px;
+}
+
+.flashcard-inner {
+  position: relative;
+  transform-style: preserve-3d;
+  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.flashcard-inner.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.flashcard-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transform: rotateY(0deg);
+}
+
+.flashcard-face-back {
+  transform: rotateY(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flashcard-inner {
+    transition: none;
+  }
+}
+
+::selection {
+  background-color: rgba(251, 191, 36, 0.35);
+  color: #1c1917;
+}
+
+@media (forced-colors: active) {
+  [aria-current="page"],
+  [aria-pressed="true"],
+  .flashcard-face {
+    border: 1px solid ButtonText;
+  }
+}
