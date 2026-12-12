@@ -81,27 +81,35 @@ export default function ReviewView({
     [filterMode, dueWords, allWords]
   );
 
-  // Initialize queue when filterMode or underlying word set changes from empty
+  const previousList = useRef(null);
   useEffect(() => {
-    setQueue(sourceList);
-    setCompletedCount(0);
-    setStage('front');
-    setWrongAttemptsById({});
-  }, [filterMode, lang]);
-
-  // If queue was empty and new words arrived (e.g., user just added or synced), hydrate it
-  const prevSourceLenRef = useRef(sourceList.length);
-  useEffect(() => {
-    if (prevSourceLenRef.current === 0 && sourceList.length > 0 && queue.length === 0) {
+    const previous = previousList.current;
+    previousList.current = { filterMode, lang, sourceList };
+    if (!previous || previous.filterMode !== filterMode || previous.lang !== lang) {
       setQueue(sourceList);
       setCompletedCount(0);
       setStage('front');
+      setWrongAttemptsById({});
+      return;
     }
-    prevSourceLenRef.current = sourceList.length;
-  }, [sourceList, queue.length]);
+
+    // Keep the active card and retry order without reintroducing completed cards.
+    const previousIds = new Set(previous.sourceList.map((word) => word.id));
+    const latest = new Map(sourceList.map((word) => [word.id, word]));
+    const added = sourceList.filter((word) => !previousIds.has(word.id));
+    setQueue((current) => [
+      ...current.map((word) => latest.get(word.id)).filter(Boolean),
+      ...added,
+    ]);
+  }, [filterMode, lang, sourceList]);
 
   const currentCard = queue[0] || null;
   const totalInSession = completedCount + queue.length;
+
+  useEffect(() => {
+    setStage('front');
+    setPracticeStatus('typing');
+  }, [currentCard?.id]);
 
   // Fetch Rust SM-2 interval previews for current card
   useEffect(() => {
@@ -766,7 +774,9 @@ export default function ReviewView({
                   </div>
                 )}
 
-                {currentCard.sourceUrl && (
+                {currentCard.sourceUrl === 'macos' ? (
+                  <span className="mt-3 inline-block text-xs text-stone-500">macos</span>
+                ) : currentCard.sourceUrl && (
                   <button
                     type="button"
                     aria-label={t.openSourceAria}

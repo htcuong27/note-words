@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import TitlebarNav from './components/TitlebarNav';
 import AuthGate from './components/AuthGate';
 import ReviewView from './components/ReviewView';
@@ -35,7 +35,8 @@ export default function App() {
   const [appState, setAppState] = useState(null);
   const [allWords, setAllWords] = useState([]);
   const [dueWords, setDueWords] = useState([]);
-  const [refreshVersion, setRefreshVersion] = useState(0);
+  const loadId = useRef(0);
+  const syncInFlight = useRef(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddInitial, setQuickAddInitial] = useState(null);
   const [syncing, setSyncing] = useState(false);
@@ -80,36 +81,53 @@ export default function App() {
   }, [uiLang]);
 
   const reloadLocalData = useCallback(async () => {
+    const id = ++loadId.current;
     const state = await api.getAppState();
-    setAppState(state);
     const currentLang = state?.config?.lang || 'English';
     const [all, due] = await Promise.all([
       api.listWords({ lang: currentLang, dueOnly: false }),
       api.listWords({ lang: currentLang, dueOnly: true }),
     ]);
+    if (id !== loadId.current) return state;
+    setAppState(state);
     setAllWords(all || []);
     setDueWords(due || []);
-    setRefreshVersion((v) => v + 1);
     return state;
   }, []);
 
-  const handleSyncNow = useCallback(async () => {
+  const handleSyncNow = useCallback(async (localOnly = false) => {
+    if (syncInFlight.current) return false;
+    syncInFlight.current = true;
     setSyncing(true);
     try {
-      const res = await api.syncWithCloud();
+      const res = localOnly === true ? null : await api.syncWithCloud();
       await reloadLocalData();
-      if (res.source === 'cloud') {
+      if (res?.source === 'cloud') {
         const toasts = getT(uiLang).toasts;
         showToast(toasts.syncSuccess(res.words.length, res.pushedOps));
+      } else {
+        showToast(getT(uiLang).list.refreshed);
       }
       return true;
     } catch (err) {
       showToast(String(err), 'error');
       return false;
     } finally {
+      syncInFlight.current = false;
       setSyncing(false);
     }
   }, [reloadLocalData, showToast, uiLang]);
+
+  // Keep the native listener active across sign-in, language and tab changes.
+  useEffect(() => {
+    const reload = () => reloadLocalData().catch((err) => showToast(String(err), 'error'));
+    const unsubscribe = subscribeTauriEvent('notewords:words-changed', reload);
+    window.addEventListener('focus', reload);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', reload);
+    };
+  }, [reloadLocalData, showToast]);
 
   // Initial load (instant from Rust SQLite, then silent session renewal + background cloud sync)
   useEffect(() => {
@@ -117,16 +135,19 @@ export default function App() {
     reloadLocalData()
       .then(async (st) => {
         if (!active || !st?.stats?.isCloudConnected) return;
-        const renewed = await api.renewSessionIfNeeded().catch(() => null);
-        if (active && renewed) {
-          setAppState(renewed);
+        await api.renewSessionIfNeeded().catch(() => null);
+        if (!active || syncInFlight.current) return;
+        syncInFlight.current = true;
+        setSyncing(true);
+        try {
+          await api.syncWithCloud();
+        } finally {
+          syncInFlight.current = false;
+          if (active) {
+            setSyncing(false);
+            await reloadLocalData();
+          }
         }
-        api
-          .syncWithCloud()
-          .then(() => {
-            if (active) reloadLocalData();
-          })
-          .catch(() => {});
       })
       .catch(() => {});
     return () => {
@@ -134,7 +155,7 @@ export default function App() {
     };
   }, [reloadLocalData]);
 
-  // Subscribe to native macOS Tray / Global Hotkey / Capture Pill events
+  // Subscribe to native macOS Tray / Global Hotkey events
   useEffect(() => {
     const unlistenQuickAdd = subscribeTauriEvent('notewords:quick-add', (payload) => {
       if (!isReady) return;
@@ -151,13 +172,9 @@ export default function App() {
     const unlistenSync = subscribeTauriEvent('notewords:sync-now', () => {
       if (isCloudConnected) handleSyncNow();
     });
-    const unlistenWordsChanged = subscribeTauriEvent('notewords:words-changed', () => {
-      reloadLocalData();
-    });
     return () => {
       unlistenQuickAdd();
       unlistenSync();
-      unlistenWordsChanged();
     };
   }, [handleSyncNow, isCloudConnected, isReady, reloadLocalData]);
 
@@ -181,8 +198,7 @@ export default function App() {
         setActiveTab('settings');
       } else if (key === 'r') {
         e.preventDefault();
-        if (isCloudConnected) handleSyncNow();
-        else reloadLocalData();
+        handleSyncNow(!isCloudConnected);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -207,7 +223,6 @@ export default function App() {
   const handleQuickAddSubmit = async (input) => {
     const saved = await api.addWord({ ...input, lang });
     showToast(getT(uiLang).toasts.wordAdded(saved.word));
-    await reloadLocalData();
   };
 
   const handleGoogleSignIn = useCallback(
@@ -301,7 +316,7 @@ export default function App() {
         dueCount={dueWords.length}
         isCloudConnected={isCloudConnected}
         syncing={syncing}
-        onSync={handleSyncNow}
+        onSync={() => handleSyncNow()}
         onOpenQuickAdd={() => setQuickAddOpen(true)}
         authSession={authSession}
         onSignOut={handleSignOut}
@@ -356,7 +371,10 @@ export default function App() {
                   uiLang={uiLang}
                   totalCount={allWords.length}
                   isCloudConnected={isCloudConnected}
-                  refreshVersion={refreshVersion}
+                  allWords={allWords}
+                  dueWords={dueWords}
+                  syncing={syncing}
+                  onRefresh={() => handleSyncNow(!isCloudConnected)}
                   onMutated={reloadLocalData}
                   onOpenQuickAdd={() => setQuickAddOpen(true)}
                   onToast={showToast}

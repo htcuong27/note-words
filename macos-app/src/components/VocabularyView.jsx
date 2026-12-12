@@ -3,6 +3,7 @@ import {
   Check,
   Loader2,
   Pencil,
+  RefreshCw,
   Plus,
   Search,
   Sparkles,
@@ -143,7 +144,10 @@ export default function VocabularyView({
   uiLang,
   totalCount,
   isCloudConnected,
-  refreshVersion,
+  allWords,
+  dueWords,
+  syncing,
+  onRefresh,
   onMutated,
   onOpenQuickAdd,
   onToast,
@@ -154,8 +158,10 @@ export default function VocabularyView({
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterMode, setFilterMode] = useState('all'); // 'all' | 'due'
-  const [words, setWords] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [results, setResults] = useState([]);
+  const source = filterMode === 'due' ? dueWords : allWords;
+  const words = debouncedSearch.trim() ? results : source;
+  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), 120);
@@ -172,6 +178,10 @@ export default function VocabularyView({
   const [backfilling, setBackfilling] = useState(false);
 
   useEffect(() => {
+    if (!debouncedSearch.trim()) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     api
@@ -181,16 +191,16 @@ export default function VocabularyView({
         search: debouncedSearch,
       })
       .then((res) => {
-        if (!cancelled) setWords(res || []);
+        if (!cancelled) setResults(res || []);
       })
-      .catch(() => {})
+      .catch((err) => { if (!cancelled) onToast(String(err), 'error'); })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [lang, filterMode, debouncedSearch, refreshVersion]);
+  }, [lang, filterMode, debouncedSearch, source, onToast]);
 
   const handleSpeak = useCallback(
     (wordText) => {
@@ -285,7 +295,7 @@ export default function VocabularyView({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 text-xs font-semibold shadow-2xs">
             <button
               type="button"
@@ -310,6 +320,18 @@ export default function VocabularyView({
               {t.dueFilter}
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => onRefresh()}
+            disabled={syncing || loading}
+            aria-busy={syncing || loading}
+            title={t.refresh + ' (⌘R)'}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-stone-700 shadow-2xs hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-blue-700 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing || loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            {t.refresh}
+          </button>
 
           {isCloudConnected && (
             <button

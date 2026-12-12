@@ -22,22 +22,8 @@
         "resizable": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true
-      },
-      {
-        "label": "capture-pill",
-        "title": "NoteWords Capture",
-        "url": "index.html?view=capture-pill",
-        "width": 340,
-        "height": 68,
-        "visible": false,
-        "focus": false,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "shadow": false
       }
+
     ],
     "security": {
       "csp": null

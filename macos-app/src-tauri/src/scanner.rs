@@ -1,21 +1,10 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
+use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, LogicalPosition, Manager};
-
-pub const CAPTURE_PILL_WINDOW_LABEL: &str = "capture-pill";
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapturedSelection {
     pub word: String,
     pub context: String,
-    pub app_name: String,
-    pub bundle_id: String,
-    pub mouse_x: f64,
-    pub mouse_y: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,49 +20,6 @@ pub struct FrontmostAppInfo {
     pub pid: i32,
     pub bundle_id: String,
     pub app_name: String,
-}
-
-pub struct ScannerRuntime {
-    pub enabled: AtomicBool,
-    pub dismissed_key: Mutex<String>,
-    pub pill_busy: AtomicBool,
-}
-
-impl ScannerRuntime {
-    pub fn new(initial_enabled: bool) -> Self {
-        Self {
-            enabled: AtomicBool::new(initial_enabled),
-            dismissed_key: Mutex::new(String::new()),
-            pill_busy: AtomicBool::new(false),
-        }
-    }
-
-    pub fn set_enabled(&self, enabled: bool) {
-        self.enabled.store(enabled, Ordering::Relaxed);
-    }
-
-    pub fn is_enabled(&self) -> bool {
-        self.enabled.load(Ordering::Relaxed)
-    }
-
-    pub fn mark_dismissed(&self, key: &str) {
-        if let Ok(mut guard) = self.dismissed_key.lock() {
-            *guard = key.to_string();
-        }
-    }
-
-    pub fn is_dismissed(&self, key: &str) -> bool {
-        self.dismissed_key
-            .lock()
-            .map(|g| !g.is_empty() && *g == key)
-            .unwrap_or(false)
-    }
-
-    pub fn clear_dismissed(&self) {
-        if let Ok(mut guard) = self.dismissed_key.lock() {
-            guard.clear();
-        }
-    }
 }
 
 /// Exact & prefix macOS Bundle IDs of web browsers excluded from native scanning
@@ -358,7 +304,7 @@ mod macos_ax {
     type CFBooleanRef = *const c_void;
     type AXUIElementRef = *const c_void;
     type AXValueRef = *const c_void;
-    type CGEventRef = *const c_void;
+
 
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
     const K_AX_ERROR_SUCCESS: i32 = 0;
@@ -369,13 +315,6 @@ mod macos_ax {
     struct CFRange {
         location: isize,
         length: isize,
-    }
-
-    #[repr(C)]
-    #[derive(Debug, Clone, Copy, Default)]
-    struct CGPoint {
-        x: f64,
-        y: f64,
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -460,12 +399,6 @@ mod macos_ax {
             }
         }
         CFRelease(app_elem);
-    }
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGEventCreate(source: *const c_void) -> CGEventRef;
-        fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     }
 
     #[link(name = "objc")]
@@ -612,18 +545,6 @@ mod macos_ax {
         }
     }
 
-    pub fn get_mouse_location() -> (f64, f64) {
-        unsafe {
-            let ev = CGEventCreate(ptr::null());
-            if ev.is_null() {
-                return (300.0, 200.0);
-            }
-            let pt = CGEventGetLocation(ev);
-            CFRelease(ev);
-            (pt.x, pt.y)
-        }
-    }
-
     pub fn read_focused_selection() -> Option<CapturedSelection> {
         if !is_accessibility_trusted() {
             return None;
@@ -697,14 +618,9 @@ mod macos_ax {
 
             CFRelease(focused);
 
-            let (mouse_x, mouse_y) = get_mouse_location();
             Some(CapturedSelection {
                 word,
                 context,
-                app_name: app.app_name,
-                bundle_id: app.bundle_id,
-                mouse_x,
-                mouse_y,
             })
         }
     }
@@ -740,114 +656,6 @@ pub fn request_accessibility_permission() -> bool {
 
 pub fn read_focused_selection() -> Option<CapturedSelection> {
     macos_ax::read_focused_selection()
-}
-
-pub fn hide_capture_pill(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window(CAPTURE_PILL_WINDOW_LABEL) {
-        let _ = win.hide();
-    }
-}
-
-pub fn show_capture_pill(app: &AppHandle, selection: &CapturedSelection) {
-    let Some(win) = app.get_webview_window(CAPTURE_PILL_WINDOW_LABEL) else {
-        return;
-    };
-
-    // Position the pill slightly below-right of the cursor, keeping it on-screen
-    let pill_w = 340.0;
-    let pill_h = 68.0;
-    let mut x = (selection.mouse_x - pill_w * 0.35).max(16.0);
-    let mut y = (selection.mouse_y + 20.0).max(32.0);
-
-    if let Ok(Some(monitor)) = win.current_monitor() {
-        let scale = monitor.scale_factor();
-        let mon_pos = monitor.position();
-        let mon_size = monitor.size();
-        let min_x = mon_pos.x as f64 / scale + 12.0;
-        let min_y = mon_pos.y as f64 / scale + 28.0;
-        let max_x = (mon_pos.x + mon_size.width as i32) as f64 / scale - pill_w - 12.0;
-        let max_y = (mon_pos.y + mon_size.height as i32) as f64 / scale - pill_h - 12.0;
-        if max_x > min_x {
-            x = x.clamp(min_x, max_x);
-        }
-        if max_y > min_y {
-            y = y.clamp(min_y, max_y);
-        }
-    }
-
-    let _ = win.set_visible_on_all_workspaces(true);
-    let _ = win.set_position(LogicalPosition::new(x, y));
-    let _ = win.emit("notewords:captured-selection", selection);
-    let _ = win.show();
-}
-
-/// Spawns the lightweight background selection watcher loop (active while NoteWords is open).
-pub fn start_selection_watcher(app: AppHandle, runtime: Arc<ScannerRuntime>) {
-    tauri::async_runtime::spawn(async move {
-        let mut last_shown_key = String::new();
-        let mut pending_key = String::new();
-        let mut stable_ticks: u8 = 0;
-
-        loop {
-            tokio::time::sleep(Duration::from_millis(420)).await;
-
-            if !runtime.is_enabled() {
-                if !last_shown_key.is_empty() {
-                    last_shown_key.clear();
-                    pending_key.clear();
-                    stable_ticks = 0;
-                    hide_capture_pill(&app);
-                }
-                continue;
-            }
-
-            if !is_accessibility_trusted() {
-                continue;
-            }
-
-            // Skip polling while user is actively interacting with the pill
-            if runtime.pill_busy.load(Ordering::Relaxed) {
-                continue;
-            }
-
-            let captured = tokio::task::spawn_blocking(read_focused_selection)
-                .await
-                .ok()
-                .flatten();
-
-            match captured {
-                Some(sel) => {
-                    let key = format!("{}::{}", sel.bundle_id.to_lowercase(), sel.word.to_lowercase());
-                    if runtime.is_dismissed(&key) {
-                        continue;
-                    }
-                    if key == last_shown_key {
-                        continue;
-                    }
-                    if key == pending_key {
-                        stable_ticks = stable_ticks.saturating_add(1);
-                    } else {
-                        pending_key = key.clone();
-                        stable_ticks = 1;
-                    }
-
-                    // Show after selection stays stable across 2 polls (~420-840ms) so dragging doesn't flicker
-                    if stable_ticks >= 2 {
-                        last_shown_key = key;
-                        show_capture_pill(&app, &sel);
-                    }
-                }
-                None => {
-                    pending_key.clear();
-                    stable_ticks = 0;
-                    if !last_shown_key.is_empty() {
-                        last_shown_key.clear();
-                        runtime.clear_dismissed();
-                    }
-                }
-            }
-        }
-    });
 }
 
 #[cfg(test)]

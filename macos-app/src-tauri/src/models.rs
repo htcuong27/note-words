@@ -165,7 +165,7 @@ pub struct StorageStats {
     pub is_cloud_connected: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AddWordInput {
     pub word: String,
@@ -182,7 +182,7 @@ pub struct AddWordInput {
     pub lang: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct EditWordInput {
     pub id: String,

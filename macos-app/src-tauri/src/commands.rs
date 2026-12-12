@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -13,7 +12,7 @@ use crate::models::{
 };
 use crate::oauth;
 use crate::phonetics;
-use crate::scanner::{self, ScannerRuntime, ScannerStatus};
+use crate::scanner::{self, ScannerStatus};
 use crate::sm2;
 use crate::speech::SpeechPlayer;
 use crate::storage::LocalStore;
@@ -24,7 +23,6 @@ pub struct AppServices {
     pub store: Arc<LocalStore>,
     pub http: reqwest::Client,
     pub speech: Arc<SpeechPlayer>,
-    pub scanner: Arc<ScannerRuntime>,
 }
 
 fn clean_word_text(raw: &str) -> String {
@@ -79,10 +77,6 @@ pub fn save_config(
     normalized.google_client_id = normalized.google_client_id.trim().to_string();
 
     services.store.save_config(&normalized)?;
-    services.scanner.set_enabled(normalized.scanner_enabled);
-    if !normalized.scanner_enabled {
-        scanner::hide_capture_pill(&app);
-    }
     refresh_tray(&app, &services.store, &normalized.lang);
 
     let auth_session = services.store.get_auth_session()?;
@@ -121,8 +115,20 @@ pub async fn add_word(
         return Err("Word cannot be empty.".to_string());
     }
     input.word = cleaned_word.clone();
+    input.source_url = "macos".into();
 
     if let Some(existing) = services.store.find_word_by_text(&lang, &cleaned_word)? {
+        if existing.context.trim().is_empty() && !input.context.trim().is_empty() {
+            let edit = EditWordInput {
+                id: existing.id,
+                lang: Some(lang),
+                context: Some(input.context),
+                ..Default::default()
+            };
+            let updated = edit_word(app.clone(), services, edit).await?;
+            let _ = app.emit("notewords:words-changed", ());
+            return Ok(updated);
+        }
         return Ok(existing);
     }
 
@@ -534,10 +540,20 @@ pub async fn sync_with_cloud(
         }
     }
 
+    // Never replace local words while an offline change is still pending.
+    let before_fetch = services.store.word_revision();
+    if !services.store.list_pending_ops()?.is_empty() {
+        return Err(if config.ui_lang == "vi" {
+            "Vẫn còn thay đổi chưa gửi được. Hãy thử đồng bộ lại."
+        } else {
+            "Local changes are still pending. Please retry sync."
+        }.into());
+    }
+
     // 2. Pull authoritative list from Google Sheets
     let remote_words =
         gas_client::get_words(&services.http, &config.gas_url, &session, &lang).await?;
-    services.store.replace_words_for_lang(&lang, &remote_words)?;
+    services.store.replace_words_for_lang(&lang, &remote_words, before_fetch)?;
 
     let now = Utc::now().timestamp();
     config.last_synced_at = now;
@@ -939,17 +955,12 @@ pub fn get_scanner_status(services: State<'_, AppServices>) -> Result<ScannerSta
 
 #[tauri::command]
 pub fn set_scanner_enabled(
-    app: AppHandle,
     services: State<'_, AppServices>,
     enabled: bool,
 ) -> Result<ScannerStatus, String> {
     let mut config = services.store.get_config()?;
     config.scanner_enabled = enabled;
     services.store.save_config(&config)?;
-    services.scanner.set_enabled(enabled);
-    if !enabled {
-        scanner::hide_capture_pill(&app);
-    }
     Ok(ScannerStatus {
         enabled,
         accessibility_granted: scanner::is_accessibility_trusted(),
@@ -960,45 +971,6 @@ pub fn set_scanner_enabled(
 #[tauri::command]
 pub fn request_accessibility_permission() -> bool {
     scanner::request_accessibility_permission()
-}
-
-#[tauri::command]
-pub fn dismiss_capture_pill(
-    app: AppHandle,
-    services: State<'_, AppServices>,
-    bundle_id: Option<String>,
-    word: Option<String>,
-) {
-    if let (Some(bid), Some(w)) = (bundle_id, word) {
-        let key = format!("{}::{}", bid.to_lowercase(), w.to_lowercase());
-        services.scanner.mark_dismissed(&key);
-    }
-    services.scanner.pill_busy.store(false, Ordering::Relaxed);
-    scanner::hide_capture_pill(&app);
-}
-
-#[tauri::command]
-pub fn set_capture_pill_busy(services: State<'_, AppServices>, busy: bool) {
-    services.scanner.pill_busy.store(busy, Ordering::Relaxed);
-}
-
-#[tauri::command]
-pub fn open_quick_add_with_selection(
-    app: AppHandle,
-    services: State<'_, AppServices>,
-    word: String,
-    context: Option<String>,
-) {
-    services.scanner.pill_busy.store(false, Ordering::Relaxed);
-    scanner::hide_capture_pill(&app);
-    tray::focus_main_window(&app);
-    let _ = app.emit(
-        "notewords:quick-add",
-        serde_json::json!({
-            "word": word,
-            "context": context.unwrap_or_default(),
-        }),
-    );
 }
 
 #[cfg(test)]

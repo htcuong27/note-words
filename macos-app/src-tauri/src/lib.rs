@@ -4,6 +4,7 @@ mod models;
 mod oauth;
 mod phonetics;
 mod scanner;
+mod services;
 mod sm2;
 mod speech;
 mod storage;
@@ -17,7 +18,6 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use crate::commands::AppServices;
-use crate::scanner::ScannerRuntime;
 use crate::speech::SpeechPlayer;
 use crate::storage::LocalStore;
 
@@ -46,21 +46,18 @@ pub fn run() {
                 .get_stats(&initial_cfg.lang)
                 .map(|s| s.due_words)
                 .unwrap_or(0);
-            let scanner_runtime = Arc::new(ScannerRuntime::new(initial_cfg.scanner_enabled));
 
             app.manage(AppServices {
                 store,
                 http,
                 speech,
-                scanner: scanner_runtime.clone(),
             });
 
             if let Err(err) = tray::setup_tray(app.handle(), initial_due) {
                 eprintln!("[NoteWords] Tray initialization warning: {err}");
             }
 
-            // Start native macOS cross-app selection watcher (excludes browsers)
-            scanner::start_selection_watcher(app.handle().clone(), scanner_runtime);
+            services::register(app.handle());
 
             // Register global macOS hotkey: Cmd+Shift+N to Quick Add Word from anywhere
             // Auto-captures selected text + context from non-browser macOS apps when available
@@ -71,8 +68,9 @@ pub fn run() {
                 app.global_shortcut()
                     .on_shortcut(quick_add_shortcut, move |_app, _shortcut, event| {
                         if event.state == ShortcutState::Pressed {
-                            let captured = scanner::read_focused_selection();
-                            scanner::hide_capture_pill(&handle);
+                            let captured = handle.state::<AppServices>().store.get_config().ok()
+                                .filter(|cfg| cfg.scanner_enabled)
+                                .and_then(|_| scanner::read_focused_selection());
                             tray::focus_main_window(&handle);
                             if let Some(sel) = captured {
                                 let _ = handle.emit(
@@ -123,9 +121,6 @@ pub fn run() {
             commands::get_scanner_status,
             commands::set_scanner_enabled,
             commands::request_accessibility_permission,
-            commands::dismiss_capture_pill,
-            commands::set_capture_pill_busy,
-            commands::open_quick_add_with_selection,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NoteWords macOS application");

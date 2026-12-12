@@ -61,11 +61,6 @@ export const api = {
   getScannerStatus: () => invoke('get_scanner_status'),
   setScannerEnabled: (enabled) => invoke('set_scanner_enabled', { enabled }),
   requestAccessibilityPermission: () => invoke('request_accessibility_permission'),
-  dismissCapturePill: (bundleId = null, word = null) =>
-    invoke('dismiss_capture_pill', { bundleId, word }),
-  setCapturePillBusy: (busy) => invoke('set_capture_pill_busy', { busy }),
-  openQuickAddWithSelection: (word, context = '') =>
-    invoke('open_quick_add_with_selection', { word, context }),
 };
 
 export function subscribeTauriEvent(eventName, handler) {

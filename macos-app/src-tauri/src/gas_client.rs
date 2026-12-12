@@ -251,23 +251,14 @@ pub async fn edit_word(
     lang: &str,
     input: &EditWordInput,
 ) -> Result<Option<Word>, String> {
-    let val = post_gas(
-        client,
-        gas_url,
-        json!({
-            "action": "EDIT_WORD",
-            "lang": lang,
-            "id": input.id,
-            "word": input.word,
-            "meaning": input.meaning,
-            "context": input.context,
-            "sourceUrl": input.source_url,
-            "phonetic": input.phonetic,
-            "partOfSpeech": input.part_of_speech,
-        }),
-        session,
-    )
-    .await?;
+    // GAS treats explicit null as an edit. Omit fields that should stay unchanged.
+    let mut payload = serde_json::to_value(input).map_err(|e| e.to_string())?;
+    if let Some(fields) = payload.as_object_mut() {
+        fields.retain(|_, value| !value.is_null());
+    }
+    payload["action"] = json!("EDIT_WORD");
+    payload["lang"] = json!(lang);
+    let val = post_gas(client, gas_url, payload, session).await?;
 
     match val.get("data") {
         Some(data) if !data.is_null() => Ok(serde_json::from_value(data.clone()).ok()),

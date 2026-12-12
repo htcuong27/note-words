@@ -2,17 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Loader2, Plus, Sparkles, X } from 'lucide-react';
 import { getT } from '../utils/i18n';
 
-function isValidOptionalHttpUrl(raw) {
-  const trimmed = raw.trim();
-  if (!trimmed) return true;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
 export default function QuickAddModal({
   open,
   uiLang,
@@ -25,7 +14,6 @@ export default function QuickAddModal({
   const [phonetic, setPhonetic] = useState('');
   const [partOfSpeech, setPartOfSpeech] = useState('');
   const [context, setContext] = useState('');
-  const [sourceUrl, setSourceUrl] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const wordRef = useRef(null);
@@ -91,10 +79,6 @@ export default function QuickAddModal({
       wordRef.current?.focus();
       return;
     }
-    if (!isValidOptionalHttpUrl(sourceUrl)) {
-      setError(t.invalidUrl);
-      return;
-    }
     setSaving(true);
     setError('');
     try {
@@ -104,14 +88,12 @@ export default function QuickAddModal({
         phonetic: phonetic.trim(),
         partOfSpeech: partOfSpeech.trim(),
         context: context.trim(),
-        sourceUrl: sourceUrl.trim(),
       });
       setWord('');
       setMeaning('');
       setPhonetic('');
       setPartOfSpeech('');
       setContext('');
-      setSourceUrl('');
       onClose();
     } catch (err) {
       setError(String(err || 'Failed to save word.'));
@@ -258,27 +240,6 @@ export default function QuickAddModal({
               onChange={(e) => setContext(e.target.value)}
               placeholder={t.contextPlaceholder}
               className="nw-selectable w-full resize-none rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="quick-add-source"
-              className="mb-1 block text-xs font-semibold text-stone-700"
-            >
-              {t.sourceLabel}
-            </label>
-            <input
-              id="quick-add-source"
-              type="url"
-              maxLength={500}
-              value={sourceUrl}
-              onChange={(e) => {
-                setSourceUrl(e.target.value);
-                if (error) setError('');
-              }}
-              placeholder={t.sourcePlaceholder}
-              className="nw-selectable w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
             />
           </div>
 

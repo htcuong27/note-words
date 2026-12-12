@@ -2099,6 +2099,7 @@ name = "notewords-macos"
 version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
+ "cc",
  "chrono",
  "rand 0.8.8",
  "reqwest 0.12.28",

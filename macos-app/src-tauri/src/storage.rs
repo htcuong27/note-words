@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use chrono::Utc;
@@ -19,6 +20,7 @@ pub struct PendingOp {
 
 pub struct LocalStore {
     conn: Mutex<Connection>,
+    word_revision: AtomicU64,
     db_path: PathBuf,
 }
 
@@ -85,6 +87,7 @@ impl LocalStore {
 
         Ok(Self {
             conn: Mutex::new(conn),
+            word_revision: AtomicU64::new(0),
             db_path,
         })
     }
@@ -307,11 +310,22 @@ impl LocalStore {
             ],
         )
         .map_err(|e| format!("SQLite upsert_word failed: {e}"))?;
+        self.word_revision.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
-    pub fn replace_words_for_lang(&self, lang: &str, words: &[Word]) -> Result<(), String> {
+    pub fn word_revision(&self) -> u64 {
+        self.word_revision.load(Ordering::Relaxed)
+    }
+
+    pub fn replace_words_for_lang(
+        &self, lang: &str, words: &[Word], before_fetch: u64,
+    ) -> Result<(), String> {
         let mut conn = self.conn.lock().map_err(|_| "DB mutex poisoned".to_string())?;
+        // A service save can finish while the remote snapshot is in flight.
+        if self.word_revision() != before_fetch {
+            return Err("Local data changed during sync. Please refresh again.".into());
+        }
         let tx = conn
             .transaction()
             .map_err(|e| format!("SQLite begin tx failed: {e}"))?;
@@ -354,6 +368,7 @@ impl LocalStore {
 
         tx.commit()
             .map_err(|e| format!("SQLite commit tx failed: {e}"))?;
+        self.word_revision.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -362,6 +377,7 @@ impl LocalStore {
         let affected = conn
             .execute("DELETE FROM words WHERE id = ?1", params![id])
             .map_err(|e| format!("SQLite delete_word failed: {e}"))?;
+        self.word_revision.fetch_add(1, Ordering::Relaxed);
         Ok(affected > 0)
     }
 
@@ -369,6 +385,7 @@ impl LocalStore {
         let conn = self.conn.lock().map_err(|_| "DB mutex poisoned".to_string())?;
         conn.execute("DELETE FROM words", [])
             .map_err(|e| format!("SQLite clear_words failed: {e}"))?;
+        self.word_revision.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -509,7 +526,11 @@ mod tests {
             part_of_speech: "adj".into(),
         };
 
+        let before_save = store.word_revision();
+        store.set_cached_phonetic("ephemeral", "test").unwrap();
+        assert_eq!(before_save, store.word_revision());
         store.upsert_word("English", &w).unwrap();
+        assert!(store.replace_words_for_lang("English", &[], before_save).is_err());
         let all = store.list_words("English", false, None).unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].word, "ephemeral");

@@ -1,4 +1,7 @@
-use tauri::image::Image;
+extern "C" {
+    fn nw_set_book_icon(item: *const std::ffi::c_void);
+}
+
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
@@ -47,11 +50,7 @@ pub fn setup_tray(app: &AppHandle, initial_due_count: usize) -> tauri::Result<()
 
     let menu = Menu::with_items(app, &[&show_item, &quick_add_item, &sync_item, &sep, &quit_item])?;
 
-    let icon_bytes = include_bytes!("../icons/32x32.png");
-    let icon = Image::from_bytes(icon_bytes)?;
-
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .icon(icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -89,7 +88,12 @@ pub fn setup_tray(app: &AppHandle, initial_due_count: usize) -> tauri::Result<()
         builder = builder.title(&title);
     }
 
-    let _tray = builder.build(app)?;
+    let tray = builder.build(app)?;
+    tray.with_inner_tray_icon(|inner| {
+        if let Some(item) = inner.ns_status_item() {
+            unsafe { nw_set_book_icon(&*item as *const _ as *const std::ffi::c_void) };
+        }
+    })?;
     update_tray_due_badge(app, initial_due_count);
     Ok(())
 }
