@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
+    "tauri:build": "tauri build --bundles app",
+    "tauri:build:dmg": "tauri build",
     "tauri:install": "npm run tauri:build && (pkill -x notewords-macos || true) && sleep 0.5 && rm -rf /Applications/NoteWords.app && cp -R src-tauri/target/release/bundle/macos/NoteWords.app /Applications/ && open /Applications/NoteWords.app"
   },
   "dependencies": {

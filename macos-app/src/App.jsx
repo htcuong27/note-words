@@ -102,8 +102,10 @@ export default function App() {
         const toasts = getT(uiLang).toasts;
         showToast(toasts.syncSuccess(res.words.length, res.pushedOps));
       }
+      return true;
     } catch (err) {
       showToast(String(err), 'error');
+      return false;
     } finally {
       setSyncing(false);
     }
@@ -277,6 +279,12 @@ export default function App() {
     setActiveTab('review');
   }, []);
 
+  const handleSwitchToOffline = useCallback(() => {
+    writeOfflineMode(true);
+    setOfflineMode(true);
+    setAuthError('');
+  }, []);
+
   const handleOpenSignIn = useCallback(() => {
     writeOfflineMode(false);
     setOfflineMode(false);
@@ -366,6 +374,7 @@ export default function App() {
                   }}
                   onSyncNow={handleSyncNow}
                   onSignOut={handleSignOut}
+                  onSwitchToOffline={handleSwitchToOffline}
                   onToast={showToast}
                 />
               )}

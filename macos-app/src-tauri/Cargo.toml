@@ -8,7 +8,7 @@ rust-version = "1.77"
 
 [lib]
 name = "notewords_macos_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -27,9 +27,21 @@ rand = "0.8"
 url = "2"
 base64 = "0.22"
 
+[profile.dev]
+incremental = true
+debug = "line-tables-only"
+
 [profile.release]
 panic = "abort"
-codegen-units = 1
-lto = true
-opt-level = "s"
+codegen-units = 16
+lto = false
+opt-level = 2
+incremental = true
 strip = true
+
+[profile.dist]
+inherits = "release"
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+incremental = false

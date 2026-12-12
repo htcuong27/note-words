@@ -15,6 +15,7 @@ export default function GoogleSignInButton({
       type="button"
       onClick={onClick}
       disabled={disabled || loading}
+      aria-busy={loading}
       className={`inline-flex cursor-pointer items-center justify-center gap-3 rounded-full border border-stone-300 bg-white px-5 py-2.5 text-sm font-semibold text-stone-800 shadow-2xs transition-colors hover:border-stone-400 hover:bg-stone-50 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-60 ${
         fullWidth ? 'w-full' : 'min-w-[260px]'
       }`}
