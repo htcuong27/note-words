@@ -62,7 +62,7 @@ export default function AuthGate({
       <div className="w-full max-w-md rounded-2xl border border-stone-200/90 bg-white p-6 shadow-sm sm:p-8">
         {/* 2-Step Onboarding Progress */}
         <ol
-          aria-label="Onboarding steps"
+          aria-label={t.stepsAria}
           className="mb-6 flex items-center justify-center gap-2 text-xs font-semibold"
         >
           <li
@@ -140,10 +140,11 @@ export default function AuthGate({
                   <p className="font-medium">{t.missingEnvClientId}</p>
                   <input
                     type="text"
+                    aria-label={settingsT.oauthClientIdLabel}
                     value={manualClientId}
                     onChange={(e) => setManualClientId(e.target.value)}
                     placeholder={settingsT.oauthClientIdPlaceholder}
-                    className="nw-selectable w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-mono text-xs text-stone-900 focus:border-blue-700 focus:outline-none"
+                    className="nw-selectable w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-mono text-xs text-stone-900 placeholder:text-stone-500 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
                   />
                 </div>
               )}
@@ -180,7 +181,7 @@ export default function AuthGate({
             </div>
 
             {/* Signed-in account pill */}
-            <div className="mt-5 flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-[#FAF8F4] px-3 py-2">
+            <div className="mt-5 flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-[var(--nw-surface-muted)] px-3 py-2">
               <div className="flex min-w-0 items-center gap-2.5">
                 {authSession.picture ? (
                   <img
@@ -278,7 +279,7 @@ export default function AuthGate({
               >
                 {connectingUrl ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    <Loader2 className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
                     <span>{t.connectingGas}</span>
                   </>
                 ) : (
@@ -292,7 +293,7 @@ export default function AuthGate({
 
             {/* Collapsible 3-Step Setup Guide */}
             {Array.isArray(t.setupGuideSteps) && t.setupGuideSteps.length > 0 && (
-              <details className="group mt-5 rounded-xl border border-stone-200 bg-[#FAF8F4] px-3.5 py-2.5 text-xs text-stone-700">
+              <details className="group mt-5 rounded-xl border border-stone-200 bg-[var(--nw-surface-muted)] px-3.5 py-2.5 text-xs text-stone-700">
                 <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-semibold text-stone-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
                   <span>{t.setupGuideToggle}</span>
                   <ChevronDown
@@ -314,7 +315,7 @@ export default function AuthGate({
                   type="button"
                   disabled={connectingUrl}
                   onClick={onContinueOffline}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-800"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:opacity-50"
                 >
                   <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{t.continueOffline}</span>

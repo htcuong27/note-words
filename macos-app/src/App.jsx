@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import TitlebarNav from './components/TitlebarNav';
 import AuthGate from './components/AuthGate';
 import ReviewView from './components/ReviewView';
@@ -37,6 +38,7 @@ export default function App() {
   const [dueWords, setDueWords] = useState([]);
   const loadId = useRef(0);
   const syncInFlight = useRef(false);
+  const lastFocusReloadRef = useRef(0);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddInitial, setQuickAddInitial] = useState(null);
   const [syncing, setSyncing] = useState(false);
@@ -72,7 +74,8 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 3200);
+    const duration = toast.tone === 'error' ? 6500 : 3200;
+    const timer = setTimeout(() => setToast(null), duration);
     return () => clearTimeout(timer);
   }, [toast]);
 
@@ -119,17 +122,24 @@ export default function App() {
   }, [reloadLocalData, showToast, uiLang]);
 
   // Keep the native listener active across sign-in, language and tab changes.
+  // Throttle window focus reloads (30s) since `notewords:words-changed` already handles mutations.
   useEffect(() => {
     const reload = () => reloadLocalData().catch((err) => showToast(String(err), 'error'));
+    const reloadOnFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusReloadRef.current < 30_000) return;
+      lastFocusReloadRef.current = now;
+      reload();
+    };
     const unsubscribe = subscribeTauriEvent('notewords:words-changed', reload);
-    window.addEventListener('focus', reload);
+    window.addEventListener('focus', reloadOnFocus);
     return () => {
       unsubscribe();
-      window.removeEventListener('focus', reload);
+      window.removeEventListener('focus', reloadOnFocus);
     };
   }, [reloadLocalData, showToast]);
 
-  // Initial load (instant from Rust SQLite, then silent session renewal + background cloud sync)
+  // Initial load (instant from local cache, then silent session renewal + background cloud sync)
   useEffect(() => {
     let active = true;
     reloadLocalData()
@@ -141,19 +151,26 @@ export default function App() {
         setSyncing(true);
         try {
           await api.syncWithCloud();
+        } catch {
+          if (active) {
+            const langKey = st?.config?.uiLang === 'en' ? 'en' : 'vi';
+            showToast(getT(langKey).toasts.startupSyncFailed, 'error');
+          }
         } finally {
           syncInFlight.current = false;
           if (active) {
             setSyncing(false);
-            await reloadLocalData();
+            await reloadLocalData().catch(() => {});
           }
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (active) showToast(String(err), 'error');
+      });
     return () => {
       active = false;
     };
-  }, [reloadLocalData]);
+  }, [reloadLocalData, showToast]);
 
   // Subscribe to native macOS Tray / Global Hotkey events
   useEffect(() => {
@@ -176,13 +193,14 @@ export default function App() {
       unlistenQuickAdd();
       unlistenSync();
     };
-  }, [handleSyncNow, isCloudConnected, isReady, reloadLocalData]);
+  }, [handleSyncNow, isCloudConnected, isReady]);
 
   // In-app macOS keyboard shortcuts (Cmd+N, Cmd+1/2/3, Cmd+,, Cmd+R)
   useEffect(() => {
     if (!isReady) return;
     const onKeyDown = (e) => {
       if (!e.metaKey) return;
+      if (quickAddOpen) return;
       const key = e.key.toLowerCase();
       if (key === 'n') {
         e.preventDefault();
@@ -203,7 +221,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleSyncNow, isCloudConnected, isReady, reloadLocalData]);
+  }, [handleSyncNow, isCloudConnected, isReady, quickAddOpen]);
 
   const handleToggleUiLang = async (nextLang) => {
     if (!appState?.config) return;
@@ -307,7 +325,7 @@ export default function App() {
   }, []);
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[var(--nw-bg)] text-stone-900">
+    <div className="flex h-screen flex-col overflow-hidden bg-[var(--nw-bg)] text-[var(--nw-ink)]">
       <TitlebarNav
         activeTab={activeTab}
         onNavigate={setActiveTab}
@@ -319,7 +337,7 @@ export default function App() {
         onSync={() => handleSyncNow()}
         onOpenQuickAdd={() => setQuickAddOpen(true)}
         authSession={authSession}
-        onSignOut={handleSignOut}
+        onOpenAccount={() => setActiveTab('settings')}
         onOpenSignIn={handleOpenSignIn}
         showNavLinks={isReady}
       />
@@ -336,7 +354,13 @@ export default function App() {
             isReady && activeTab === 'list' ? 'flex min-h-0 flex-1 flex-col' : ''
           }`}
         >
-          {appState === null ? null : !isReady ? (
+          {appState === null ? (
+            <div className="mx-auto mt-16 max-w-md space-y-3 rounded-2xl border border-stone-200 bg-white p-8 shadow-xs">
+              <div className="h-6 w-40 rounded-lg bg-stone-100 motion-safe:animate-pulse" />
+              <div className="h-4 w-full rounded-lg bg-stone-100 motion-safe:animate-pulse" />
+              <div className="h-4 w-2/3 rounded-lg bg-stone-100 motion-safe:animate-pulse" />
+            </div>
+          ) : !isReady ? (
             <AuthGate
               authSession={authSession}
               googleClientId={googleClientId}
@@ -359,6 +383,7 @@ export default function App() {
                   lang={lang}
                   uiLang={uiLang}
                   spellingMode={spellingMode}
+                  shortcutsDisabled={quickAddOpen}
                   onChangeSpellingMode={handleChangeSpellingMode}
                   onReviewed={reloadLocalData}
                   onOpenQuickAdd={() => setQuickAddOpen(true)}
@@ -416,16 +441,30 @@ export default function App() {
         <div
           role={toast.tone === 'error' ? 'alert' : 'status'}
           aria-live={toast.tone === 'error' ? 'assertive' : 'polite'}
-          className="pointer-events-none fixed right-5 bottom-5 z-50 max-w-md"
+          className="pointer-events-auto fixed right-5 bottom-5 z-50 max-w-md"
         >
           <div
-            className={`break-words rounded-xl border px-4 py-2.5 text-xs font-semibold shadow-lg ${
+            className={`flex items-start gap-2.5 rounded-xl border px-4 py-2.5 text-xs font-semibold shadow-lg ${
               toast.tone === 'error'
                 ? 'border-rose-200 bg-rose-50 text-rose-800'
                 : 'border-stone-200 bg-stone-900 text-white'
             }`}
           >
-            {toast.message}
+            <span className="nw-selectable min-w-0 flex-1 break-words leading-relaxed">
+              {toast.message}
+            </span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label={getT(uiLang).toasts.dismissAria}
+              className={`-mr-1 -my-0.5 inline-flex min-h-6 min-w-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors ${
+                toast.tone === 'error'
+                  ? 'text-rose-700 hover:bg-rose-100'
+                  : 'opacity-75 hover:opacity-100'
+              }`}
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
           </div>
         </div>
       )}

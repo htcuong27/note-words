@@ -26,7 +26,7 @@
 
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; img-src 'self' https://*.googleusercontent.com data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost https://ipc.localhost"
     }
   },
   "bundle": {

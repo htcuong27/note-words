@@ -2,6 +2,18 @@ import { useEffect, useState } from 'react';
 import { api } from '../utils/tauriApi';
 import { getT } from '../utils/i18n';
 
+// Module-level cache to prevent redundant Tauri IPC calls across re-renders/filters
+const phoneticCache = new Map();
+const MAX_CACHE_ENTRIES = 1000;
+
+function setCacheEntry(key, value) {
+  if (phoneticCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = phoneticCache.keys().next().value;
+    if (oldestKey !== undefined) phoneticCache.delete(oldestKey);
+  }
+  phoneticCache.set(key, value);
+}
+
 export default function PhoneticBadge({
   word,
   phonetic = '',
@@ -9,35 +21,37 @@ export default function PhoneticBadge({
   uiLang = 'vi',
   compact = false,
 }) {
-  const [info, setInfo] = useState(null);
+  const trimmed = String(phonetic || '').trim();
+  const cacheKey = trimmed ? `ipa:${trimmed}` : word && lang === 'English' ? `word:${word.toLowerCase()}` : '';
+  const [info, setInfo] = useState(() => (cacheKey ? phoneticCache.get(cacheKey) ?? null : null));
   const t = getT(uiLang);
 
   useEffect(() => {
-    let cancelled = false;
-    const trimmed = String(phonetic || '').trim();
-
-    if (trimmed) {
-      api
-        .analyzePhonetic(trimmed)
-        .then((res) => {
-          if (!cancelled) setInfo(res);
-        })
-        .catch(() => {});
-    } else if (word && lang === 'English') {
-      api
-        .lookupPhonetic(word, lang)
-        .then((res) => {
-          if (!cancelled) setInfo(res);
-        })
-        .catch(() => {});
-    } else {
+    if (!cacheKey) {
       setInfo(null);
+      return;
     }
+    if (phoneticCache.has(cacheKey)) {
+      setInfo(phoneticCache.get(cacheKey));
+      return;
+    }
+
+    let cancelled = false;
+    const promise = trimmed
+      ? api.analyzePhonetic(trimmed)
+      : api.lookupPhonetic(word, lang);
+
+    promise
+      .then((res) => {
+        setCacheEntry(cacheKey, res || null);
+        if (!cancelled) setInfo(res || null);
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
     };
-  }, [word, phonetic, lang]);
+  }, [cacheKey, trimmed, word, lang]);
 
   if (!info || !info.ipa) return null;
 

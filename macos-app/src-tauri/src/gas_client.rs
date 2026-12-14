@@ -9,6 +9,16 @@ pub struct GasAuthResponse {
     pub session: AuthSession,
 }
 
+/// Returns true for deterministic GAS errors where retrying the exact same
+/// queued mutation will never succeed (e.g., word already deleted on server,
+/// malformed payload, or duplicate-word rename conflict).
+pub fn is_terminal_sync_error(err: &str) -> bool {
+    let trimmed = err.trim();
+    trimmed.starts_with("[NOT_FOUND]")
+        || trimmed.starts_with("[BAD_REQUEST]")
+        || trimmed.starts_with("[CONFLICT]")
+}
+
 pub fn validate_gas_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -371,4 +381,22 @@ pub async fn translate_en_to_vi(client: &reqwest::Client, text: &str) -> String 
         }
     }
     out.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_terminal_vs_retryable_sync_errors() {
+        assert!(is_terminal_sync_error("[NOT_FOUND] Word not found with id: abc"));
+        assert!(is_terminal_sync_error("[BAD_REQUEST] Field \"id\" is required."));
+        assert!(is_terminal_sync_error("[CONFLICT] Word \"test\" already exists."));
+
+        assert!(!is_terminal_sync_error("[UNAUTHORIZED] Session has expired."));
+        assert!(!is_terminal_sync_error("[FORBIDDEN] Account not authorized."));
+        assert!(!is_terminal_sync_error("[INTERNAL_ERROR] Script timeout"));
+        assert!(!is_terminal_sync_error("Failed to reach Google Apps Script: dns error"));
+        assert!(!is_terminal_sync_error("GAS server returned HTTP 503"));
+    }
 }

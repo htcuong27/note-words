@@ -15,9 +15,218 @@
   --nw-ink: #1c1917;
   --nw-ink-muted: #57534e;
   --nw-accent: #1d4ed8;
+  --nw-accent-solid: #1d4ed8;
+  --nw-scrollbar: #d6cfc2;
+  --nw-scrollbar-hover: #a8a29e;
+  --nw-selection-bg: rgba(251, 191, 36, 0.35);
+  --nw-selection-ink: #1c1917;
   accent-color: var(--nw-accent);
   caret-color: var(--nw-accent);
-  color-scheme: light;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --nw-bg: #161412;
+    --nw-surface: #1f1c19;
+    --nw-surface-muted: #282420;
+    --nw-table-head: #24201c;
+    --nw-border: #36312b;
+    --nw-ink: #f5f2eb;
+    --nw-ink-muted: #b5aea4;
+    --nw-accent: #60a5fa;
+    --nw-accent-solid: #2563eb;
+    --nw-scrollbar: #443e37;
+    --nw-scrollbar-hover: #645c53;
+    --nw-selection-bg: rgba(96, 165, 250, 0.32);
+    --nw-selection-ink: #f5f2eb;
+  }
+
+  /* Composed warm-charcoal dark surfaces & borders */
+  .bg-white,
+  .bg-white\/80 {
+    background-color: var(--nw-surface) !important;
+  }
+  .bg-stone-50,
+  .bg-stone-100,
+  .bg-stone-100\/80,
+  .bg-stone-100\/50 {
+    background-color: var(--nw-surface-muted) !important;
+  }
+  .bg-stone-200,
+  .bg-stone-200\/70 {
+    background-color: #302b26 !important;
+  }
+  .bg-stone-300 {
+    background-color: #443e37 !important;
+  }
+  .bg-stone-900\/40 {
+    background-color: rgba(0, 0, 0, 0.65) !important;
+  }
+  .border-stone-100,
+  .border-stone-200,
+  .border-stone-200\/70,
+  .border-stone-200\/80,
+  .border-stone-200\/90,
+  .border-stone-300 {
+    border-color: var(--nw-border) !important;
+  }
+  .ring-stone-200\/80 {
+    --tw-ring-color: var(--nw-border) !important;
+  }
+  .divide-stone-100 > :not(:last-child),
+  .divide-stone-200\/70 > :not(:last-child) {
+    border-color: var(--nw-border) !important;
+  }
+
+  /* Neutral inks & placeholders */
+  .text-stone-900,
+  .text-stone-800 {
+    color: var(--nw-ink) !important;
+  }
+  .text-stone-700,
+  .text-stone-600,
+  .text-stone-500,
+  .text-stone-400 {
+    color: var(--nw-ink-muted) !important;
+  }
+  .placeholder\:text-stone-500::placeholder,
+  .placeholder\:text-stone-400::placeholder {
+    color: #9c9489 !important;
+  }
+
+  /* Neutral hovers */
+  .hover\:bg-stone-50:hover,
+  .hover\:bg-stone-100:hover {
+    background-color: #322d28 !important;
+  }
+  .hover\:border-stone-400:hover {
+    border-color: #575049 !important;
+  }
+  .hover\:text-stone-900:hover,
+  .hover\:text-stone-800:hover,
+  .hover\:text-stone-700:hover {
+    color: var(--nw-ink) !important;
+  }
+
+  /* Inverted stone-900 active toggles, buttons, and toasts */
+  .bg-stone-900,
+  .bg-stone-900.text-white {
+    background-color: #e7e2d8 !important;
+    color: #161412 !important;
+  }
+  .hover\:bg-stone-800:hover {
+    background-color: #d6cfc2 !important;
+  }
+
+  /* Primary blue interactive actions */
+  .bg-blue-700 {
+    background-color: var(--nw-accent-solid) !important;
+  }
+  .hover\:bg-blue-800:hover {
+    background-color: #1d4ed8 !important;
+  }
+  .text-blue-800,
+  .text-blue-700,
+  .hover\:text-blue-800:hover,
+  .hover\:text-blue-700:hover {
+    color: #93c5fd !important;
+  }
+  .bg-blue-50,
+  .bg-blue-50\/70,
+  .bg-blue-50\/40,
+  .bg-blue-50\/30,
+  .bg-blue-100,
+  .bg-blue-100\/80 {
+    background-color: rgba(37, 99, 235, 0.2) !important;
+  }
+  .hover\:bg-blue-50:hover,
+  .hover\:bg-blue-50\/60:hover,
+  .hover\:bg-blue-100:hover {
+    background-color: rgba(37, 99, 235, 0.3) !important;
+  }
+  .border-blue-200,
+  .border-blue-300,
+  .hover\:border-blue-300:hover {
+    border-color: rgba(96, 165, 250, 0.4) !important;
+  }
+
+  /* Emerald semantic tones */
+  .bg-emerald-50,
+  .bg-emerald-50\/70 {
+    background-color: rgba(16, 185, 129, 0.18) !important;
+  }
+  .hover\:bg-emerald-100:hover {
+    background-color: rgba(16, 185, 129, 0.28) !important;
+  }
+  .text-emerald-900,
+  .text-emerald-800,
+  .text-emerald-700 {
+    color: #6ee7b7 !important;
+  }
+  .border-emerald-200 {
+    border-color: rgba(52, 211, 153, 0.35) !important;
+  }
+  .ring-emerald-200 {
+    --tw-ring-color: rgba(52, 211, 153, 0.35) !important;
+  }
+
+  /* Amber semantic tones */
+  .bg-amber-50,
+  .bg-amber-50\/70,
+  .bg-amber-50\/80,
+  .bg-amber-50\/90,
+  .bg-amber-100,
+  .bg-amber-100\/70 {
+    background-color: rgba(245, 158, 11, 0.18) !important;
+  }
+  .hover\:bg-amber-100:hover {
+    background-color: rgba(245, 158, 11, 0.28) !important;
+  }
+  .text-amber-950,
+  .text-amber-900,
+  .text-amber-800,
+  .text-amber-700 {
+    color: #fcd34d !important;
+  }
+  .border-amber-200,
+  .border-amber-300 {
+    border-color: rgba(251, 191, 36, 0.38) !important;
+  }
+  .ring-amber-200 {
+    --tw-ring-color: rgba(251, 191, 36, 0.38) !important;
+  }
+
+  /* Rose semantic tones */
+  .bg-rose-50,
+  .bg-rose-50\/80,
+  .bg-rose-50\/70 {
+    background-color: rgba(244, 63, 94, 0.18) !important;
+  }
+  .hover\:bg-rose-50:hover,
+  .hover\:bg-rose-100:hover {
+    background-color: rgba(244, 63, 94, 0.28) !important;
+  }
+  .text-rose-900,
+  .text-rose-800,
+  .text-rose-700,
+  .hover\:text-rose-700:hover {
+    color: #fda4af !important;
+  }
+  .border-rose-200 {
+    border-color: rgba(251, 113, 133, 0.38) !important;
+  }
+
+  /* Keyboard shortcut badge inside tinted buttons */
+  .nw-rating-kbd {
+    background-color: rgba(255, 255, 255, 0.12) !important;
+    color: inherit !important;
+  }
+
+  /* Keep macOS toggle switch thumb crisp white */
+  .nw-switch-thumb {
+    background-color: #ffffff !important;
+  }
 }
 
 html,
@@ -28,6 +237,12 @@ body,
   background-color: var(--nw-bg);
   color: var(--nw-ink);
   font-family: var(--font-sans);
+}
+
+/* Consistent keyboard focus ring across all interactive elements */
+:where(button, a, input, textarea, select, summary, [role="button"]):focus-visible {
+  outline: 2px solid var(--nw-accent);
+  outline-offset: 2px;
 }
 
 .nw-tabular {
@@ -53,19 +268,20 @@ body,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #d6cfc2;
+  background: var(--nw-scrollbar);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #a8a29e;
+  background: var(--nw-scrollbar-hover);
 }
 
-/* 3D Flashcard flip */
+/* 3D Flashcard flip (Grid overlay prevents back-face clipping on long content) */
 .flashcard-scene {
   perspective: 1200px;
 }
 
 .flashcard-inner {
+  display: grid;
   position: relative;
   transform-style: preserve-3d;
   transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
@@ -76,6 +292,7 @@ body,
 }
 
 .flashcard-face {
+  grid-area: 1 / 1;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
   transform: rotateY(0deg);
@@ -92,8 +309,8 @@ body,
 }
 
 ::selection {
-  background-color: rgba(251, 191, 36, 0.35);
-  color: #1c1917;
+  background-color: var(--nw-selection-bg);
+  color: var(--nw-selection-ink);
 }
 
 @media (forced-colors: active) {

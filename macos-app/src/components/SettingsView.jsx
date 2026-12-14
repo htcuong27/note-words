@@ -40,7 +40,7 @@ function InlineErrorBanner({ message, onDismiss, dismissAria }) {
           type="button"
           onClick={onDismiss}
           aria-label={dismissAria}
-          className="shrink-0 cursor-pointer rounded-md p-0.5 text-rose-700 hover:bg-rose-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+          className="inline-flex min-h-7 min-w-7 shrink-0 cursor-pointer items-center justify-center rounded-md p-1.5 text-rose-700 hover:bg-rose-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -132,8 +132,11 @@ export default function SettingsView({
     }
   };
 
+  const savedClientId = String(config.googleClientId || envClientId).trim();
   const isCloudDirty =
-    gasUrl.trim() !== savedGasUrl || (lang.trim() || 'English') !== savedLang;
+    gasUrl.trim() !== savedGasUrl ||
+    (lang.trim() || 'English') !== savedLang ||
+    googleClientId.trim() !== savedClientId;
   const cloudBusy = saving || testing || syncing || disconnecting;
 
   // Connection status badge for unified Cloud & Account card
@@ -357,6 +360,7 @@ export default function SettingsView({
   const handleDiscardCloudDraft = () => {
     setGasUrl(config.gasUrl || '');
     setLang(config.lang || 'English');
+    setGoogleClientId(config.googleClientId || envClientId);
     setGasUrlError('');
     setCloudError('');
     setConfirmDisconnect(false);
@@ -525,7 +529,7 @@ export default function SettingsView({
             </div>
             <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-stone-500">
               {prefSaving && (
-                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                <Loader2 className="h-3 w-3 motion-safe:animate-spin" aria-hidden="true" />
               )}
               <span>{prefSaving ? t.savingGeneral : t.autoSaveHint}</span>
             </span>
@@ -679,7 +683,7 @@ export default function SettingsView({
                           className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 ${focusBtnClass}`}
                         >
                           {(signingOut || syncing) && (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
                           )}
                           <span>{t.syncAndSignOutBtn}</span>
                         </button>
@@ -692,7 +696,7 @@ export default function SettingsView({
                         className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60 ${focusBtnClass}`}
                       >
                         {signingOut && (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
                         )}
                         <span>{signingOut ? t.signingOut : t.confirmSignOutBtn}</span>
                       </button>
@@ -767,7 +771,7 @@ export default function SettingsView({
                           type="button"
                           onClick={handleCopyRedirectUri}
                           aria-label={t.copyRedirectAria}
-                          className={`inline-flex cursor-pointer items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-stone-700 hover:bg-stone-50 ${focusBtnClass}`}
+                          className={`inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-md border border-stone-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-50 ${focusBtnClass}`}
                         >
                           {copiedRedirect ? (
                             <Check className="h-3 w-3 text-emerald-700" aria-hidden="true" />
@@ -804,7 +808,7 @@ export default function SettingsView({
                         className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-800 hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50 ${focusBtnClass}`}
                       >
                         {tokenLoading && (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
                         )}
                         <span>{tokenLoading ? t.connectingTokenBtn : t.connectTokenBtn}</span>
                       </button>
@@ -928,7 +932,7 @@ export default function SettingsView({
                     className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800 disabled:opacity-60 ${focusBtnClass}`}
                   >
                     {disconnecting && (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
                     )}
                     <span>{t.disconnectConfirmBtn}</span>
                   </button>
@@ -962,7 +966,7 @@ export default function SettingsView({
                 className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50 ${focusBtnClass}`}
               >
                 {saving ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
                 ) : (
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
@@ -996,7 +1000,7 @@ export default function SettingsView({
                     className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3.5 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50 ${focusBtnClass}`}
                   >
                     {testing ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
                     ) : (
                       <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
                     )}
@@ -1011,7 +1015,7 @@ export default function SettingsView({
                     className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50 ${focusBtnClass}`}
                   >
                     <RefreshCw
-                      className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`}
+                      className={`h-3.5 w-3.5 ${syncing ? 'motion-safe:animate-spin' : ''}`}
                       aria-hidden="true"
                     />
                     <span>
@@ -1056,7 +1060,7 @@ export default function SettingsView({
               }`}
             >
               <span
-                className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                className={`nw-switch-thumb inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-xs transition-transform ${
                   (scannerStatus?.enabled ?? config.scannerEnabled ?? true)
                     ? 'translate-x-5.5'
                     : 'translate-x-1'
@@ -1078,7 +1082,7 @@ export default function SettingsView({
           >
             <div className="flex items-center gap-2 font-semibold">
               {scannerLoading ? (
-                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-stone-500" aria-hidden="true" />
+                <Loader2 className="h-4 w-4 shrink-0 motion-safe:animate-spin text-stone-500" aria-hidden="true" />
               ) : scannerStatus?.accessibilityGranted ? (
                 <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
               ) : (
@@ -1112,7 +1116,7 @@ export default function SettingsView({
                   className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-60 ${focusBtnClass}`}
                 >
                   {scannerRechecking && (
-                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    <Loader2 className="h-3 w-3 motion-safe:animate-spin" aria-hidden="true" />
                   )}
                   <span>{scannerRechecking ? scannerT.recheckingBtn : scannerT.recheckBtn}</span>
                 </button>
@@ -1177,7 +1181,7 @@ export default function SettingsView({
                   className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50 ${focusBtnClass}`}
                 >
                   <RefreshCw
-                    className={`h-3 w-3 ${syncing ? 'animate-spin' : ''}`}
+                    className={`h-3 w-3 ${syncing ? 'motion-safe:animate-spin' : ''}`}
                     aria-hidden="true"
                   />
                   <span>{syncing ? t.syncingBtn : t.syncNowBtn}</span>

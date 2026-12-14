@@ -472,6 +472,26 @@ impl LocalStore {
         Ok(())
     }
 
+    pub fn has_pending_add_for_local_id(&self, local_id: &str) -> bool {
+        if local_id.trim().is_empty() {
+            return false;
+        }
+        let Ok(ops) = self.list_pending_ops() else {
+            return false;
+        };
+        ops.into_iter().any(|op| {
+            op.op_type == "ADD_WORD"
+                && serde_json::from_str::<serde_json::Value>(&op.payload_json)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("localId")
+                            .and_then(|id| id.as_str())
+                            .map(|id| id == local_id)
+                    })
+                    .unwrap_or(false)
+        })
+    }
+
     pub fn get_stats(&self, lang: &str) -> Result<StorageStats, String> {
         let config = self.get_config()?;
         let session = self.get_auth_session()?;
@@ -543,6 +563,15 @@ mod tests {
 
         assert!(store.delete_word("test-1").unwrap());
         assert!(store.list_words("English", false, None).unwrap().is_empty());
+
+        store
+            .enqueue_pending_op(
+                "ADD_WORD",
+                r#"{"lang":"English","localId":"local-123","input":{"word":"ephemeral"}}"#,
+            )
+            .unwrap();
+        assert!(store.has_pending_add_for_local_id("local-123"));
+        assert!(!store.has_pending_add_for_local_id("other-id"));
 
         let _ = std::fs::remove_file(tmp);
     }

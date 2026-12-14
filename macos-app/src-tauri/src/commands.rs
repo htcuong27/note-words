@@ -148,6 +148,7 @@ pub async fn add_word(
 
     let session = services.store.get_auth_session()?;
     let has_cloud = !config.gas_url.trim().is_empty() && session.is_some();
+    let mut should_enqueue = has_cloud;
 
     if has_cloud {
         let sess = session.unwrap();
@@ -158,8 +159,11 @@ pub async fn add_word(
                 let _ = app.emit("notewords:words-changed", ());
                 return Ok(saved);
             }
-            Err(_) => {
-                // Fall through to offline-first local save + pending op queue
+            Err(err) => {
+                // Fall through to offline-first local save + pending op queue (unless GAS rejected payload permanently)
+                if gas_client::is_terminal_sync_error(&err) {
+                    should_enqueue = false;
+                }
             }
         }
     }
@@ -191,8 +195,8 @@ pub async fn add_word(
     };
 
     services.store.upsert_word(&lang, &word)?;
-    if has_cloud {
-        let payload = serde_json::json!({ "lang": lang, "input": input });
+    if should_enqueue {
+        let payload = serde_json::json!({ "lang": lang, "localId": word.id, "input": input });
         let _ = services
             .store
             .enqueue_pending_op("ADD_WORD", &payload.to_string());
@@ -242,19 +246,29 @@ pub async fn edit_word(
     let session = services.store.get_auth_session()?;
     if !config.gas_url.trim().is_empty() {
         if let Some(sess) = session {
-            match gas_client::edit_word(&services.http, &config.gas_url, &sess, &lang, &input).await
-            {
-                Ok(Some(remote)) => {
-                    services.store.upsert_word(&lang, &remote)?;
-                    refresh_tray(&app, &services.store, &lang);
-                    return Ok(remote);
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    let payload = serde_json::json!({ "lang": lang, "input": input });
-                    let _ = services
-                        .store
-                        .enqueue_pending_op("EDIT_WORD", &payload.to_string());
+            if services.store.has_pending_add_for_local_id(&input.id) {
+                let payload = serde_json::json!({ "lang": lang, "input": input });
+                let _ = services
+                    .store
+                    .enqueue_pending_op("EDIT_WORD", &payload.to_string());
+            } else {
+                match gas_client::edit_word(&services.http, &config.gas_url, &sess, &lang, &input)
+                    .await
+                {
+                    Ok(Some(remote)) => {
+                        services.store.upsert_word(&lang, &remote)?;
+                        refresh_tray(&app, &services.store, &lang);
+                        return Ok(remote);
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        if !gas_client::is_terminal_sync_error(&err) {
+                            let payload = serde_json::json!({ "lang": lang, "input": input });
+                            let _ = services
+                                .store
+                                .enqueue_pending_op("EDIT_WORD", &payload.to_string());
+                        }
+                    }
                 }
             }
         }
@@ -278,14 +292,21 @@ pub async fn delete_word(
     let session = services.store.get_auth_session()?;
     if !config.gas_url.trim().is_empty() {
         if let Some(sess) = session {
-            if gas_client::delete_word(&services.http, &config.gas_url, &sess, &target_lang, &id)
-                .await
-                .is_err()
-            {
+            if services.store.has_pending_add_for_local_id(&id) {
                 let payload = serde_json::json!({ "lang": target_lang, "id": id });
                 let _ = services
                     .store
                     .enqueue_pending_op("DELETE_WORD", &payload.to_string());
+            } else if let Err(err) =
+                gas_client::delete_word(&services.http, &config.gas_url, &sess, &target_lang, &id)
+                    .await
+            {
+                if !gas_client::is_terminal_sync_error(&err) {
+                    let payload = serde_json::json!({ "lang": target_lang, "id": id });
+                    let _ = services
+                        .store
+                        .enqueue_pending_op("DELETE_WORD", &payload.to_string());
+                }
             }
         }
     }
@@ -320,35 +341,49 @@ pub async fn review_word(
     let mut synced_to_cloud = false;
     if !config.gas_url.trim().is_empty() {
         if let Some(sess) = services.store.get_auth_session()? {
-            match gas_client::update_review(
-                &services.http,
-                &config.gas_url,
-                &sess,
-                &lang,
-                &word.id,
-                &sm2_result,
-                input.quality,
-            )
-            .await
-            {
-                Ok(Some(remote)) => {
-                    services.store.upsert_word(&lang, &remote)?;
-                    word = remote;
-                    synced_to_cloud = true;
-                }
-                Ok(None) => {
-                    synced_to_cloud = true;
-                }
-                Err(_) => {
-                    let payload = serde_json::json!({
-                        "lang": lang,
-                        "id": word.id,
-                        "sm2": sm2_result,
-                        "quality": input.quality,
-                    });
-                    let _ = services
-                        .store
-                        .enqueue_pending_op("UPDATE_REVIEW", &payload.to_string());
+            if services.store.has_pending_add_for_local_id(&word.id) {
+                let payload = serde_json::json!({
+                    "lang": lang,
+                    "id": word.id,
+                    "sm2": sm2_result,
+                    "quality": input.quality,
+                });
+                let _ = services
+                    .store
+                    .enqueue_pending_op("UPDATE_REVIEW", &payload.to_string());
+            } else {
+                match gas_client::update_review(
+                    &services.http,
+                    &config.gas_url,
+                    &sess,
+                    &lang,
+                    &word.id,
+                    &sm2_result,
+                    input.quality,
+                )
+                .await
+                {
+                    Ok(Some(remote)) => {
+                        services.store.upsert_word(&lang, &remote)?;
+                        word = remote;
+                        synced_to_cloud = true;
+                    }
+                    Ok(None) => {
+                        synced_to_cloud = true;
+                    }
+                    Err(err) => {
+                        if !gas_client::is_terminal_sync_error(&err) {
+                            let payload = serde_json::json!({
+                                "lang": lang,
+                                "id": word.id,
+                                "sm2": sm2_result,
+                                "quality": input.quality,
+                            });
+                            let _ = services
+                                .store
+                                .enqueue_pending_op("UPDATE_REVIEW", &payload.to_string());
+                        }
+                    }
                 }
             }
         }
@@ -469,6 +504,9 @@ pub async fn sync_with_cloud(
     // 1. Flush pending offline operations first
     let pending = services.store.list_pending_ops()?;
     let mut pushed_ops = 0usize;
+    let mut remapped_ids: HashMap<String, String> = HashMap::new();
+    let mut first_sync_err: Option<String> = None;
+
     for op in pending {
         let parsed: serde_json::Value =
             serde_json::from_str(&op.payload_json).unwrap_or(serde_json::Value::Null);
@@ -478,76 +516,145 @@ pub async fn sync_with_cloud(
             .unwrap_or(&lang)
             .to_string();
 
-        let ok = match op.op_type.as_str() {
+        // Ok(true)  = applied on cloud, remove from queue & increment pushed_ops
+        // Ok(false) = malformed or terminal error (e.g. NOT_FOUND), drop from queue so sync isn't permanently blocked
+        // Err(e)    = transient/auth error, keep in queue for retry
+        let outcome: Result<bool, String> = match op.op_type.as_str() {
             "ADD_WORD" => {
                 if let Ok(input) = serde_json::from_value::<AddWordInput>(
                     parsed.get("input").cloned().unwrap_or_default(),
                 ) {
-                    gas_client::add_word(&services.http, &config.gas_url, &session, &op_lang, &input)
-                        .await
-                        .is_ok()
-                } else {
-                    true
-                }
-            }
-            "EDIT_WORD" => {
-                if let Ok(input) = serde_json::from_value::<EditWordInput>(
-                    parsed.get("input").cloned().unwrap_or_default(),
-                ) {
-                    gas_client::edit_word(&services.http, &config.gas_url, &session, &op_lang, &input)
-                        .await
-                        .is_ok()
-                } else {
-                    true
-                }
-            }
-            "DELETE_WORD" => {
-                if let Some(id) = parsed.get("id").and_then(|v| v.as_str()) {
-                    gas_client::delete_word(&services.http, &config.gas_url, &session, &op_lang, id)
-                        .await
-                        .is_ok()
-                } else {
-                    true
-                }
-            }
-            "UPDATE_REVIEW" => {
-                let id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let quality = parsed.get("quality").and_then(|v| v.as_i64()).unwrap_or(4) as i32;
-                if let Ok(sm2_res) = serde_json::from_value::<crate::models::Sm2Result>(
-                    parsed.get("sm2").cloned().unwrap_or_default(),
-                ) {
-                    gas_client::update_review(
+                    match gas_client::add_word(
                         &services.http,
                         &config.gas_url,
                         &session,
                         &op_lang,
-                        id,
+                        &input,
+                    )
+                    .await
+                    {
+                        Ok(saved) => {
+                            if let Some(local_id) = parsed.get("localId").and_then(|v| v.as_str()) {
+                                if !local_id.is_empty() && local_id != saved.id {
+                                    remapped_ids.insert(local_id.to_string(), saved.id);
+                                }
+                            }
+                            Ok(true)
+                        }
+                        Err(err) if gas_client::is_terminal_sync_error(&err) => Ok(false),
+                        Err(err) => Err(err),
+                    }
+                } else {
+                    Ok(false)
+                }
+            }
+            "EDIT_WORD" => {
+                if let Ok(mut input) = serde_json::from_value::<EditWordInput>(
+                    parsed.get("input").cloned().unwrap_or_default(),
+                ) {
+                    if let Some(remote_id) = remapped_ids.get(&input.id) {
+                        input.id = remote_id.clone();
+                    }
+                    match gas_client::edit_word(
+                        &services.http,
+                        &config.gas_url,
+                        &session,
+                        &op_lang,
+                        &input,
+                    )
+                    .await
+                    {
+                        Ok(_) => Ok(true),
+                        Err(err) if gas_client::is_terminal_sync_error(&err) => Ok(false),
+                        Err(err) => Err(err),
+                    }
+                } else {
+                    Ok(false)
+                }
+            }
+            "DELETE_WORD" => {
+                if let Some(raw_id) = parsed.get("id").and_then(|v| v.as_str()) {
+                    let target_id = remapped_ids
+                        .get(raw_id)
+                        .map(String::as_str)
+                        .unwrap_or(raw_id);
+                    match gas_client::delete_word(
+                        &services.http,
+                        &config.gas_url,
+                        &session,
+                        &op_lang,
+                        target_id,
+                    )
+                    .await
+                    {
+                        Ok(()) => Ok(true),
+                        Err(err) if gas_client::is_terminal_sync_error(&err) => Ok(false),
+                        Err(err) => Err(err),
+                    }
+                } else {
+                    Ok(false)
+                }
+            }
+            "UPDATE_REVIEW" => {
+                let raw_id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let target_id = remapped_ids
+                    .get(raw_id)
+                    .map(String::as_str)
+                    .unwrap_or(raw_id);
+                let quality = parsed.get("quality").and_then(|v| v.as_i64()).unwrap_or(4) as i32;
+                if let Ok(sm2_res) = serde_json::from_value::<crate::models::Sm2Result>(
+                    parsed.get("sm2").cloned().unwrap_or_default(),
+                ) {
+                    match gas_client::update_review(
+                        &services.http,
+                        &config.gas_url,
+                        &session,
+                        &op_lang,
+                        target_id,
                         &sm2_res,
                         quality,
                     )
                     .await
-                    .is_ok()
+                    {
+                        Ok(_) => Ok(true),
+                        Err(err) if gas_client::is_terminal_sync_error(&err) => Ok(false),
+                        Err(err) => Err(err),
+                    }
                 } else {
-                    true
+                    Ok(false)
                 }
             }
-            _ => true,
+            _ => Ok(false),
         };
 
-        if ok {
-            let _ = services.store.remove_pending_op(op.id);
-            pushed_ops += 1;
+        match outcome {
+            Ok(pushed) => {
+                let _ = services.store.remove_pending_op(op.id);
+                if pushed {
+                    pushed_ops += 1;
+                }
+            }
+            Err(err) => {
+                if first_sync_err.is_none() {
+                    first_sync_err = Some(err);
+                }
+            }
         }
     }
 
     // Never replace local words while an offline change is still pending.
     let before_fetch = services.store.word_revision();
     if !services.store.list_pending_ops()?.is_empty() {
-        return Err(if config.ui_lang == "vi" {
-            "Vẫn còn thay đổi chưa gửi được. Hãy thử đồng bộ lại."
-        } else {
-            "Local changes are still pending. Please retry sync."
-        }.into());
+        return Err(match (config.ui_lang.as_str(), first_sync_err) {
+            ("vi", Some(err)) => {
+                format!("Vẫn còn thay đổi chưa gửi được ({err}). Hãy thử đồng bộ lại.")
+            }
+            ("vi", None) => "Vẫn còn thay đổi chưa gửi được. Hãy thử đồng bộ lại.".to_string(),
+            (_, Some(err)) => {
+                format!("Local changes are still pending ({err}). Please retry sync.")
+            }
+            (_, None) => "Local changes are still pending. Please retry sync.".to_string(),
+        });
     }
 
     // 2. Pull authoritative list from Google Sheets

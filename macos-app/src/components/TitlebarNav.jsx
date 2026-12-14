@@ -4,7 +4,6 @@ import {
   HardDrive,
   List,
   LogIn,
-  LogOut,
   Plus,
   RefreshCw,
   Settings,
@@ -22,7 +21,7 @@ export default function TitlebarNav({
   onSync,
   onOpenQuickAdd,
   authSession = null,
-  onSignOut,
+  onOpenAccount,
   onOpenSignIn,
   showNavLinks = true,
 }) {
@@ -39,41 +38,46 @@ export default function TitlebarNav({
   return (
     <header
       data-tauri-drag-region
-      className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between border-b border-stone-200/90 bg-[var(--nw-bg)]/92 pr-4 pl-20 backdrop-blur-md"
+      className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-stone-200/90 bg-[var(--nw-bg)]/92 pr-4 pl-20 backdrop-blur-md"
     >
       {/* Left: Brand + Mode pill */}
-      <div data-tauri-drag-region className="flex items-center gap-2.5">
+      <div data-tauri-drag-region className="flex min-w-0 items-center gap-2.5">
         <img
           src="/logo.png"
           alt="NoteWords"
-          className="h-6 w-6 rounded-md shadow-2xs"
+          width="24"
+          height="24"
+          className="h-6 w-6 shrink-0 rounded-md shadow-2xs"
           draggable={false}
         />
-        <span className="nw-headword text-base font-bold tracking-tight text-stone-900">
+        <span className="nw-headword truncate text-base font-bold tracking-tight text-stone-900">
           NoteWords
         </span>
         {showNavLinks && (
           <span
             title={isCloudConnected ? t.cloudMode : t.localMode}
-            className={`hidden items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium lg:inline-flex ${
+            className={`hidden shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium lg:inline-flex ${
               isCloudConnected
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                 : 'border-stone-200 bg-stone-100 text-stone-600'
             }`}
           >
             {isCloudConnected ? (
-              <Cloud className="h-3 w-3" />
+              <Cloud className="h-3 w-3" aria-hidden="true" />
             ) : (
-              <HardDrive className="h-3 w-3" />
+              <HardDrive className="h-3 w-3" aria-hidden="true" />
             )}
-            <span>{isCloudConnected ? 'Sheets' : 'SQLite'}</span>
+            <span>{isCloudConnected ? 'Sheets' : t.localPill}</span>
           </span>
         )}
       </div>
 
       {/* Center: macOS segmented navigation */}
       {showNavLinks ? (
-        <nav className="flex items-center gap-1 rounded-xl border border-stone-200/90 bg-stone-100/80 p-0.5">
+        <nav
+          aria-label={t.navAria}
+          className="flex shrink-0 items-center gap-1 rounded-xl border border-stone-200/90 bg-stone-100/80 p-0.5"
+        >
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -89,10 +93,10 @@ export default function TitlebarNav({
                     : 'text-stone-600 hover:text-stone-900'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
+                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{tab.label}</span>
                 {tab.badge !== null && (
-                  <span className="rounded-full bg-blue-700 px-1.5 py-0.2 text-[10px] font-bold text-white nw-tabular">
+                  <span className="rounded-full bg-blue-700 px-1.5 py-0.5 text-[10px] leading-none font-bold text-white nw-tabular">
                     {tab.badge > 99 ? '99+' : tab.badge}
                   </span>
                 )}
@@ -127,7 +131,7 @@ export default function TitlebarNav({
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-700 transition-colors hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:opacity-60"
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`}
+              className={`h-3.5 w-3.5 ${syncing ? 'motion-safe:animate-spin' : ''}`}
               aria-hidden="true"
             />
             <span className="hidden md:inline">
@@ -163,12 +167,20 @@ export default function TitlebarNav({
           </button>
         </div>
 
-        {authSession?.email ? (
-          <div className="flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-1.5 py-0.5">
+        {showNavLinks && authSession?.email ? (
+          <button
+            type="button"
+            onClick={onOpenAccount}
+            title={`${authCopy.signedInAs(authSession.email)} — ${t.accountSettingsAria}`}
+            aria-label={`${t.accountSettingsAria} (${authSession.email})`}
+            className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2 py-1 transition-colors hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+          >
             {authSession.picture ? (
               <img
                 src={authSession.picture}
                 alt=""
+                width="20"
+                height="20"
                 referrerPolicy="no-referrer"
                 className="h-5 w-5 rounded-full object-cover"
               />
@@ -177,22 +189,10 @@ export default function TitlebarNav({
                 {authSession.email.charAt(0)}
               </span>
             )}
-            <span
-              title={authCopy.signedInAs(authSession.email)}
-              className="hidden max-w-[120px] truncate text-[11px] font-medium text-stone-700 xl:inline"
-            >
+            <span className="hidden max-w-[120px] truncate text-[11px] font-medium text-stone-700 xl:inline">
               {authSession.email}
             </span>
-            <button
-              type="button"
-              onClick={onSignOut}
-              title={authCopy.signOut}
-              aria-label={authCopy.signOut}
-              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-stone-600 transition-colors hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-2 focus-visible:outline-blue-700"
-            >
-              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </div>
+          </button>
         ) : (
           showNavLinks &&
           onOpenSignIn && (

@@ -26,12 +26,11 @@ export default function QuickAddModal({
     if (open) {
       previousFocusRef.current = document.activeElement;
       setError('');
-      if (initialData?.word) {
-        setWord(initialData.word);
-      }
-      if (initialData?.context !== undefined) {
-        setContext(initialData.context);
-      }
+      setWord(initialData?.word ? String(initialData.word) : '');
+      setMeaning('');
+      setPhonetic('');
+      setPartOfSpeech('');
+      setContext(initialData?.context !== undefined ? String(initialData.context) : '');
       const timer = setTimeout(() => wordRef.current?.focus(), 30);
       return () => clearTimeout(timer);
     }
@@ -72,10 +71,11 @@ export default function QuickAddModal({
   if (!open) return null;
 
   const handleSubmit = async (e) => {
-    e.preventDefault();
+    e?.preventDefault();
     if (saving) return;
     const trimmed = word.trim();
     if (!trimmed) {
+      setError(t.wordRequired);
       wordRef.current?.focus();
       return;
     }
@@ -149,7 +149,17 @@ export default function QuickAddModal({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} noValidate className="mt-4 space-y-3.5">
+        <form
+          onSubmit={handleSubmit}
+          onKeyDown={(e) => {
+            if (e.metaKey && e.key === 'Enter') {
+              e.preventDefault();
+              handleSubmit();
+            }
+          }}
+          noValidate
+          className="mt-4 space-y-3.5"
+        >
           <div>
             <label
               htmlFor="quick-add-word"
@@ -166,7 +176,7 @@ export default function QuickAddModal({
               value={word}
               onChange={(e) => setWord(e.target.value)}
               placeholder={t.wordPlaceholder}
-              className="nw-selectable w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
+              className="nw-selectable w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-500 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
             />
           </div>
 
@@ -184,7 +194,7 @@ export default function QuickAddModal({
               value={meaning}
               onChange={(e) => setMeaning(e.target.value)}
               placeholder={t.meaningPlaceholder}
-              className="nw-selectable w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
+              className="nw-selectable w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-500 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
             />
           </div>
 
@@ -203,7 +213,7 @@ export default function QuickAddModal({
                 value={phonetic}
                 onChange={(e) => setPhonetic(e.target.value)}
                 placeholder={t.phoneticPlaceholder}
-                className="nw-selectable w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 font-mono text-xs text-stone-900 placeholder:text-stone-400 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
+                className="nw-selectable w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 font-mono text-xs text-stone-900 placeholder:text-stone-500 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
               />
             </div>
             <div className="min-w-0">
@@ -220,7 +230,7 @@ export default function QuickAddModal({
                 value={partOfSpeech}
                 onChange={(e) => setPartOfSpeech(e.target.value)}
                 placeholder={t.posPlaceholder}
-                className="nw-selectable w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
+                className="nw-selectable w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs text-stone-900 placeholder:text-stone-500 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
               />
             </div>
           </div>
@@ -239,7 +249,7 @@ export default function QuickAddModal({
               value={context}
               onChange={(e) => setContext(e.target.value)}
               placeholder={t.contextPlaceholder}
-              className="nw-selectable w-full resize-none rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
+              className="nw-selectable w-full resize-none rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-500 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
             />
           </div>
 
@@ -257,7 +267,7 @@ export default function QuickAddModal({
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:opacity-60"
             >
               {saving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
               ) : (
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               )}

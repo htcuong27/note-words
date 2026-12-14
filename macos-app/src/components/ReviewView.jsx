@@ -7,6 +7,7 @@ import {
   Plus,
   RotateCcw,
   Sparkles,
+  Undo2,
   Volume2,
   XCircle,
 } from 'lucide-react';
@@ -54,6 +55,7 @@ export default function ReviewView({
   lang,
   uiLang,
   spellingMode,
+  shortcutsDisabled = false,
   onChangeSpellingMode,
   onReviewed,
   onOpenQuickAdd,
@@ -65,6 +67,8 @@ export default function ReviewView({
   const [stage, setStage] = useState('front'); // 'front' | 'back' | 'practice' | 'rate'
   const [previews, setPreviews] = useState(null);
   const [wrongAttemptsById, setWrongAttemptsById] = useState({});
+  const [undoBanner, setUndoBanner] = useState(null); // { word, quality }
+  const [requeuedNotice, setRequeuedNotice] = useState(false);
 
   // Practice state
   const [blankIndices, setBlankIndices] = useState([]);
@@ -74,7 +78,45 @@ export default function ReviewView({
   const [wrongBlankSet, setWrongBlankSet] = useState(new Set());
   const blankInputRefs = useRef({});
   const fullInputRef = useRef(null);
-  const ratingInFlightRef = useRef(false);
+  const focusTimerRef = useRef(null);
+  const requeueTimerRef = useRef(null);
+  const submittingPracticeRef = useRef(false);
+  const pendingReviewRef = useRef(null); // { card, quality, prevQueue, prevCompleted, timer }
+
+  const flushPendingReview = useCallback(() => {
+    const pending = pendingReviewRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingReviewRef.current = null;
+    setUndoBanner(null);
+    api
+      .reviewWord(pending.card.id, pending.quality, lang)
+      .then(() => onReviewed?.())
+      .catch(() => {
+        // Already queued offline in local store
+      });
+  }, [lang, onReviewed]);
+
+  const handleUndoRating = useCallback(() => {
+    const pending = pendingReviewRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingReviewRef.current = null;
+    setUndoBanner(null);
+    setRequeuedNotice(false);
+    setQueue(pending.prevQueue);
+    setCompletedCount(pending.prevCompleted);
+    setStage('rate');
+    setPracticeStatus('typing');
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+      if (requeueTimerRef.current) clearTimeout(requeueTimerRef.current);
+      flushPendingReview();
+    };
+  }, [flushPendingReview]);
 
   const sourceList = useMemo(
     () => (filterMode === 'due' ? dueWords : allWords),
@@ -86,6 +128,7 @@ export default function ReviewView({
     const previous = previousList.current;
     previousList.current = { filterMode, lang, sourceList };
     if (!previous || previous.filterMode !== filterMode || previous.lang !== lang) {
+      flushPendingReview();
       setQueue(sourceList);
       setCompletedCount(0);
       setStage('front');
@@ -101,7 +144,7 @@ export default function ReviewView({
       ...current.map((word) => latest.get(word.id)).filter(Boolean),
       ...added,
     ]);
-  }, [filterMode, lang, sourceList]);
+  }, [filterMode, lang, sourceList, flushPendingReview]);
 
   const currentCard = queue[0] || null;
   const totalInSession = completedCount + queue.length;
@@ -151,7 +194,8 @@ export default function ReviewView({
       const blanks = await api.pickBlanks(currentCard.word, attempts, null);
       setBlankIndices(blanks);
       setStage('practice');
-      setTimeout(() => {
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = setTimeout(() => {
         const firstIdx = blanks[0];
         if (firstIdx !== undefined) {
           blankInputRefs.current[firstIdx]?.focus();
@@ -160,42 +204,61 @@ export default function ReviewView({
     } else {
       setBlankIndices([]);
       setStage('practice');
-      setTimeout(() => fullInputRef.current?.focus(), 30);
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = setTimeout(() => fullInputRef.current?.focus(), 30);
     }
   }, [currentCard, spellingMode, wrongAttemptsById]);
 
-  const handleSubmitPractice = useCallback(async () => {
-    if (!currentCard || practiceStatus !== 'typing') return;
+  // Keep practice stage coherent if the user switches spellingMode mid-practice (F9)
+  const prevSpellingModeRef = useRef(spellingMode);
+  useEffect(() => {
+    if (prevSpellingModeRef.current === spellingMode) return;
+    prevSpellingModeRef.current = spellingMode;
+    if (stage === 'practice' && currentCard) {
+      if (spellingMode === 'off') {
+        setStage('rate');
+      } else {
+        startPracticeStage();
+      }
+    }
+  }, [spellingMode, stage, currentCard, startPracticeStage]);
 
-    if (spellingMode === 'full') {
-      const ok = await api.checkFullWord(currentCard.word, fullInput);
-      if (ok) {
+  const handleSubmitPractice = useCallback(async () => {
+    if (!currentCard || practiceStatus !== 'typing' || submittingPracticeRef.current) return;
+    submittingPracticeRef.current = true;
+    try {
+      if (spellingMode === 'full') {
+        const ok = await api.checkFullWord(currentCard.word, fullInput);
+        if (ok) {
+          setPracticeStatus('correct');
+          speakCurrent();
+          setStage('rate');
+        } else {
+          setPracticeStatus('wrong');
+          setWrongAttemptsById((prev) => ({
+            ...prev,
+            [currentCard.id]: (prev[currentCard.id] || 0) + 1,
+          }));
+        }
+        return;
+      }
+
+      // Fill mode
+      const res = await api.checkFill(currentCard.word, blankIndices, fillInputs);
+      if (res.isCorrect) {
         setPracticeStatus('correct');
         speakCurrent();
         setStage('rate');
       } else {
+        setWrongBlankSet(new Set(res.wrongIndices));
         setPracticeStatus('wrong');
         setWrongAttemptsById((prev) => ({
           ...prev,
           [currentCard.id]: (prev[currentCard.id] || 0) + 1,
         }));
       }
-      return;
-    }
-
-    // Fill mode
-    const res = await api.checkFill(currentCard.word, blankIndices, fillInputs);
-    if (res.isCorrect) {
-      setPracticeStatus('correct');
-      speakCurrent();
-      setStage('rate');
-    } else {
-      setWrongBlankSet(new Set(res.wrongIndices));
-      setPracticeStatus('wrong');
-      setWrongAttemptsById((prev) => ({
-        ...prev,
-        [currentCard.id]: (prev[currentCard.id] || 0) + 1,
-      }));
+    } finally {
+      submittingPracticeRef.current = false;
     }
   }, [currentCard, practiceStatus, spellingMode, fullInput, blankIndices, fillInputs, speakCurrent]);
 
@@ -211,10 +274,14 @@ export default function ReviewView({
   }, [currentCard]);
 
   const handleRate = useCallback(
-    async (quality) => {
-      if (!currentCard || ratingInFlightRef.current) return;
-      ratingInFlightRef.current = true;
-      const cardId = currentCard.id;
+    (quality) => {
+      if (!currentCard) return;
+      // Flush any previous pending rating before recording a new one
+      flushPendingReview();
+
+      const ratedCard = currentCard;
+      const prevQueue = queue;
+      const prevCompleted = completedCount;
 
       // Optimistic queue update
       if (quality === 1) {
@@ -223,28 +290,48 @@ export default function ReviewView({
           const [first, ...rest] = prev;
           return [...rest, first];
         });
+        setRequeuedNotice(true);
+        if (requeueTimerRef.current) clearTimeout(requeueTimerRef.current);
+        requeueTimerRef.current = setTimeout(() => setRequeuedNotice(false), 2600);
       } else {
         setQueue((prev) => prev.slice(1));
         setCompletedCount((c) => c + 1);
+        setRequeuedNotice(false);
       }
       setStage('front');
       setPracticeStatus('typing');
+      setUndoBanner({ word: ratedCard.word, quality });
 
-      try {
-        await api.reviewWord(cardId, quality, lang);
-        onReviewed?.();
-      } catch {
-        // Already queued offline in Rust SQLite
-      } finally {
-        ratingInFlightRef.current = false;
-      }
+      const timer = setTimeout(() => {
+        if (pendingReviewRef.current?.card.id === ratedCard.id) {
+          flushPendingReview();
+        }
+      }, 3500);
+
+      pendingReviewRef.current = {
+        card: ratedCard,
+        quality,
+        prevQueue,
+        prevCompleted,
+        timer,
+      };
     },
-    [currentCard, lang, onReviewed]
+    [currentCard, queue, completedCount, flushPendingReview]
   );
 
   // Keyboard shortcuts
   useEffect(() => {
+    if (shortcutsDisabled) return;
     const onKeyDown = (e) => {
+      if (e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'z' && pendingReviewRef.current) {
+        const tag = e.target?.tagName?.toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea' && !e.target?.isContentEditable) {
+          e.preventDefault();
+          handleUndoRating();
+          return;
+        }
+      }
+
       if (!currentCard) return;
       const tag = e.target?.tagName?.toLowerCase();
       const inInput = tag === 'input' || tag === 'textarea' || e.target?.isContentEditable;
@@ -304,6 +391,7 @@ export default function ReviewView({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    shortcutsDisabled,
     currentCard,
     stage,
     spellingMode,
@@ -313,6 +401,7 @@ export default function ReviewView({
     handleSubmitPractice,
     handleContinueAfterWrong,
     handleRate,
+    handleUndoRating,
   ]);
 
   const handleBlankInputChange = (idx, value) => {
@@ -335,9 +424,6 @@ export default function ReviewView({
         const prevIdx = blankIndices[pos - 1];
         blankInputRefs.current[prevIdx]?.focus();
       }
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      handleSubmitPractice();
     }
   };
 
@@ -382,6 +468,7 @@ export default function ReviewView({
         <div className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 text-xs font-semibold shadow-2xs">
           <button
             type="button"
+            aria-pressed={filterMode === 'due'}
             onClick={() => setFilterMode('due')}
             className={`cursor-pointer rounded-lg px-3 py-1.5 transition-colors ${
               filterMode === 'due'
@@ -393,6 +480,7 @@ export default function ReviewView({
           </button>
           <button
             type="button"
+            aria-pressed={filterMode === 'all'}
             onClick={() => setFilterMode('all')}
             className={`cursor-pointer rounded-lg px-3 py-1.5 transition-colors ${
               filterMode === 'all'
@@ -405,6 +493,21 @@ export default function ReviewView({
         </div>
 
         <div className="flex items-center gap-2 text-xs">
+          {undoBanner && (
+            <button
+              type="button"
+              onClick={handleUndoRating}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-700 shadow-2xs transition-colors hover:bg-stone-50"
+            >
+              <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {t.undoRating} “{undoBanner.word}”
+              </span>
+              <kbd className="rounded bg-stone-100 px-1 py-0.5 font-mono text-[10px] text-stone-600">
+                ⌘Z
+              </kbd>
+            </button>
+          )}
           <span className="font-medium text-stone-500">{t.spellingLabel}</span>
           <div className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 font-semibold shadow-2xs">
             {[
@@ -415,6 +518,7 @@ export default function ReviewView({
               <button
                 key={mode}
                 type="button"
+                aria-pressed={spellingMode === mode}
                 onClick={() => onChangeSpellingMode(mode)}
                 className={`cursor-pointer rounded-lg px-2.5 py-1 transition-colors ${
                   spellingMode === mode
@@ -429,6 +533,16 @@ export default function ReviewView({
         </div>
       </div>
 
+      {requeuedNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-center text-xs font-medium text-amber-900"
+        >
+          {t.requeuedHint}
+        </div>
+      )}
+
       {/* Progress Bar */}
       {totalInSession > 0 && (
         <div className="space-y-1.5">
@@ -440,7 +554,17 @@ export default function ReviewView({
             </span>
             <span>{t.remaining(queue.length)}</span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200">
+          <div
+            role="progressbar"
+            aria-valuenow={progressPct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={t.cardCounter(
+              currentCard ? Math.min(completedCount + 1, totalInSession) : totalInSession,
+              totalInSession
+            )}
+            className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200"
+          >
             <div
               className="h-full rounded-full bg-blue-700 transition-all duration-300"
               style={{ width: `${progressPct}%` }}
@@ -464,18 +588,20 @@ export default function ReviewView({
                 {t.sessionDoneDesc(completedCount)}
               </p>
               <div className="mt-6 flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQueue(sourceList);
-                    setCompletedCount(0);
-                    setStage('front');
-                  }}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>{t.restartBtn}</span>
-                </button>
+                {sourceList.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQueue(sourceList);
+                      setCompletedCount(0);
+                      setStage('front');
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t.restartBtn}</span>
+                  </button>
+                )}
                 {filterMode === 'due' && allWords.length > 0 && (
                   <button
                     type="button"
@@ -483,7 +609,7 @@ export default function ReviewView({
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
                   >
                     <span>{t.reviewAllBtn}</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -589,13 +715,17 @@ export default function ReviewView({
                     }}
                     type="text"
                     maxLength={2}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
                     disabled={practiceStatus !== 'typing'}
                     value={fillInputs[idx] || ''}
                     aria-label={t.blankCharAria(blankPos + 1, blankIndices.length)}
                     aria-invalid={isWrong ? 'true' : 'false'}
                     onChange={(e) => handleBlankInputChange(idx, e.target.value)}
                     onKeyDown={(e) => handleBlankKeyDown(idx, e)}
-                    className={`nw-selectable h-11 w-10 rounded-xl border-2 text-center font-mono text-xl font-bold uppercase transition-colors focus:outline-none ${
+                    className={`nw-selectable h-11 w-10 rounded-xl border-2 text-center font-mono text-xl font-bold transition-colors focus:outline-none ${
                       isWrong
                         ? 'border-rose-500 bg-rose-50 text-rose-800'
                         : 'border-blue-300 bg-blue-50/40 text-stone-900 focus:border-blue-700 focus:bg-white'
@@ -609,15 +739,14 @@ export default function ReviewView({
               <input
                 ref={fullInputRef}
                 type="text"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
                 disabled={practiceStatus !== 'typing'}
                 value={fullInput}
+                aria-label={t.fullInputAria}
                 onChange={(e) => setFullInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleSubmitPractice();
-                  }
-                }}
                 placeholder={t.typeFullPlaceholder}
                 className="nw-selectable w-full rounded-xl border-2 border-blue-300 bg-white px-4 py-3 text-center font-mono text-lg font-semibold text-stone-900 focus:border-blue-700 focus:outline-none"
               />
@@ -625,7 +754,11 @@ export default function ReviewView({
           )}
 
           {practiceStatus === 'wrong' ? (
-            <div className="mt-6 rounded-xl border border-rose-200 bg-rose-50/80 p-4 text-center">
+            <div
+              role="status"
+              aria-live="polite"
+              className="mt-6 rounded-xl border border-rose-200 bg-rose-50/80 p-4 text-center"
+            >
               <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-rose-800">
                 <XCircle className="h-4 w-4" />
                 <span>{t.wrongMsg}</span>
@@ -681,71 +814,74 @@ export default function ReviewView({
             >
               {/* Front Face */}
               <div
-                role="button"
-                tabIndex={0}
-                aria-label={t.flipCardAria}
-                onClick={() => setStage(spellingMode === 'off' ? 'rate' : 'back')}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.code === 'Space') {
-                    e.preventDefault();
-                    setStage(spellingMode === 'off' ? 'rate' : 'back');
-                  }
-                }}
-                className="flashcard-face flex min-h-[290px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-stone-200 bg-white p-8 text-center shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                aria-hidden={stage !== 'front'}
+                inert={stage !== 'front' ? '' : undefined}
+                className="flashcard-face relative flex min-h-[290px] flex-col items-center justify-center rounded-2xl border border-stone-200 bg-white p-8 text-center shadow-xs"
               >
-                <div className="flex max-w-full flex-wrap items-center justify-center gap-2">
-                  <h1 className="nw-headword nw-selectable break-words text-4xl font-bold text-stone-900">
-                    {currentCard.word}
-                  </h1>
-                  {currentCard.partOfSpeech && (
-                    <span className="rounded-md border border-stone-200 bg-stone-100 px-2 py-0.5 text-xs font-semibold text-stone-600">
-                      {currentCard.partOfSpeech}
-                    </span>
+                <button
+                  type="button"
+                  aria-label={t.flipCardAria}
+                  onClick={() => setStage(spellingMode === 'off' ? 'rate' : 'back')}
+                  className="absolute inset-0 cursor-pointer rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                />
+                <div className="pointer-events-none relative z-10 flex max-w-full flex-col items-center">
+                  <div className="flex max-w-full flex-wrap items-center justify-center gap-2">
+                    <h1 className="nw-headword nw-selectable pointer-events-auto break-words text-4xl font-bold text-stone-900">
+                      {currentCard.word}
+                    </h1>
+                    {currentCard.partOfSpeech && (
+                      <span className="rounded-md border border-stone-200 bg-stone-100 px-2 py-0.5 text-xs font-semibold text-stone-600">
+                        {currentCard.partOfSpeech}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="pointer-events-auto mt-3 flex flex-wrap items-center justify-center gap-2.5">
+                    <PhoneticBadge
+                      word={currentCard.word}
+                      phonetic={currentCard.phonetic}
+                      lang={lang}
+                      uiLang={uiLang}
+                    />
+                    <button
+                      type="button"
+                      onClick={speakCurrent}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-stone-200 bg-[var(--nw-bg)] px-2.5 py-1 text-xs font-semibold text-stone-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                    >
+                      <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t.pronounce}</span>
+                    </button>
+                  </div>
+
+                  {currentCard.context && (
+                    <div className="pointer-events-auto mt-6 max-w-xl rounded-xl border border-stone-100 bg-[var(--nw-bg)] px-4 py-3">
+                      <HighlightedContext
+                        context={currentCard.context}
+                        word={currentCard.word}
+                      />
+                    </div>
                   )}
                 </div>
-
-                <div
-                  className="mt-3 flex flex-wrap items-center justify-center gap-2.5"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <PhoneticBadge
-                    word={currentCard.word}
-                    phonetic={currentCard.phonetic}
-                    lang={lang}
-                    uiLang={uiLang}
-                  />
-                  <button
-                    type="button"
-                    onClick={speakCurrent}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-stone-200 bg-[var(--nw-bg)] px-2.5 py-1 text-xs font-semibold text-stone-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
-                  >
-                    <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{t.pronounce}</span>
-                  </button>
-                </div>
-
-                {currentCard.context && (
-                  <div className="mt-6 max-w-xl rounded-xl border border-stone-100 bg-[var(--nw-bg)] px-4 py-3">
-                    <HighlightedContext
-                      context={currentCard.context}
-                      word={currentCard.word}
-                    />
-                  </div>
-                )}
               </div>
 
               {/* Back Face */}
-              <div className="flashcard-face flashcard-face-back absolute inset-0 flex min-h-[290px] flex-col items-center justify-center rounded-2xl border border-stone-200 bg-white p-8 text-center shadow-xs">
+              <div
+                aria-hidden={stage === 'front'}
+                inert={stage === 'front' ? '' : undefined}
+                className="flashcard-face flashcard-face-back flex min-h-[290px] flex-col items-center justify-center rounded-2xl border border-stone-200 bg-white p-8 text-center shadow-xs"
+              >
                 <div className="flex items-center gap-2">
-                  <span className="nw-headword text-2xl font-bold text-stone-900">
+                  <span className="nw-headword nw-selectable text-2xl font-bold text-stone-900">
                     {currentCard.word}
                   </span>
                   <button
                     type="button"
                     onClick={speakCurrent}
-                    className="cursor-pointer rounded-full p-1.5 text-stone-500 hover:bg-stone-100 hover:text-blue-700"
+                    aria-label={t.pronounce}
+                    title={t.pronounce}
+                    className="flex min-h-7 min-w-7 cursor-pointer items-center justify-center rounded-full p-1.5 text-stone-500 hover:bg-stone-100 hover:text-blue-700"
                   >
-                    <Volume2 className="h-4 w-4" />
+                    <Volume2 className="h-4 w-4" aria-hidden="true" />
                   </button>
                 </div>
 
@@ -775,7 +911,9 @@ export default function ReviewView({
                 )}
 
                 {currentCard.sourceUrl === 'macos' ? (
-                  <span className="mt-3 inline-block text-xs text-stone-500">macos</span>
+                  <span className="mt-3 inline-block text-xs text-stone-500">
+                    {t.macosSource}
+                  </span>
                 ) : currentCard.sourceUrl && (
                   <button
                     type="button"
@@ -833,11 +971,15 @@ export default function ReviewView({
           {stage === 'rate' && (
             <div className="space-y-3">
               {practiceStatus === 'correct' && (
-                <p className="text-center text-xs font-semibold text-emerald-700">
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="text-center text-xs font-semibold text-emerald-700"
+                >
                   {t.correctMsg}
                 </p>
               )}
-              <div className="grid grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                 {ratingButtons.map((btn) => {
                   const copy = t.ratings[btn.key];
                   return (
@@ -845,15 +987,18 @@ export default function ReviewView({
                       key={btn.key}
                       type="button"
                       onClick={() => handleRate(btn.quality)}
-                      className={`flex cursor-pointer flex-col items-center rounded-xl border px-3 py-3 transition-all active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${btn.cls}`}
+                      className={`flex cursor-pointer flex-col items-center rounded-xl border px-3 py-3 transition-all motion-safe:active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${btn.cls}`}
                     >
                       <div className="flex items-center gap-1.5">
-                        <kbd className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] font-bold">
+                        <kbd className="nw-rating-kbd rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] font-bold">
                           {btn.shortcut}
                         </kbd>
                         <span className="text-sm font-bold">{copy.label}</span>
                       </div>
-                      <span className="mt-1 text-[11px] font-semibold opacity-80 nw-tabular">
+                      <span className="mt-0.5 text-[11px] font-medium opacity-75">
+                        {copy.sub}
+                      </span>
+                      <span className="mt-1 text-[11px] font-semibold opacity-85 nw-tabular">
                         {btn.interval}
                       </span>
                     </button>
