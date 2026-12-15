@@ -8,8 +8,8 @@ try {
         $.NSPerformService('Lưu vào NoteWords', board))) {
     throw Error('NoteWords service unavailable')
   }
-} finally {
-  // macOS may deliver a send-only service after NSPerformService returns.
+  // Keep unique pasteboard alive briefly so macOS can finish delivering send-only service.
   delay(3)
+} finally {
   board.releaseGlobally
 }

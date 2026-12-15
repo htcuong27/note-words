@@ -132,50 +132,24 @@ pub async fn add_word(
         return Ok(existing);
     }
 
-    // Best-effort IPA lookup for English words if empty
+    // Fast local IPA cache lookup (no network blocking)
+    let mut needs_ipa = false;
     if input.phonetic.trim().is_empty() && lang.eq_ignore_ascii_case("English") {
         let key = phonetics::normalize_lookup_word(&cleaned_word);
-        let ipa = match services.store.get_cached_phonetic(&key)? {
-            Some(cached) => cached,
-            None => {
-                let fetched = phonetics::fetch_datamuse_ipa(&services.http, &cleaned_word).await;
-                let _ = services.store.set_cached_phonetic(&key, &fetched);
-                fetched
-            }
-        };
-        input.phonetic = ipa;
+        if let Some(cached) = services.store.get_cached_phonetic(&key)? {
+            input.phonetic = cached;
+        } else {
+            needs_ipa = true;
+        }
     }
 
     let session = services.store.get_auth_session()?;
     let has_cloud = !config.gas_url.trim().is_empty() && session.is_some();
-    let mut should_enqueue = has_cloud;
 
-    if has_cloud {
-        let sess = session.unwrap();
-        match gas_client::add_word(&services.http, &config.gas_url, &sess, &lang, &input).await {
-            Ok(saved) => {
-                services.store.upsert_word(&lang, &saved)?;
-                refresh_tray(&app, &services.store, &lang);
-                let _ = app.emit("notewords:words-changed", ());
-                return Ok(saved);
-            }
-            Err(err) => {
-                // Fall through to offline-first local save + pending op queue (unless GAS rejected payload permanently)
-                if gas_client::is_terminal_sync_error(&err) {
-                    should_enqueue = false;
-                }
-            }
-        }
-    }
-
-    // Local-only or offline fallback: auto-translate EN -> VI if meaning is empty
-    if input.meaning.trim().is_empty() && lang.eq_ignore_ascii_case("English") {
-        input.meaning = gas_client::translate_en_to_vi(&services.http, &cleaned_word).await;
-    }
-
+    let local_id = uuid::Uuid::new_v4().to_string();
     let word = Word {
-        id: uuid::Uuid::new_v4().to_string(),
-        word: cleaned_word,
+        id: local_id.clone(),
+        word: cleaned_word.clone(),
         meaning: input.meaning.trim().to_string(),
         context: input.context.trim().to_string(),
         source_url: input.source_url.trim().to_string(),
@@ -186,23 +160,93 @@ pub async fn add_word(
         next_review_date: sm2::get_today_date_string(),
         last_reviewed_at: String::new(),
         phonetic: input.phonetic.trim().to_string(),
-        owner_email: services
-            .store
-            .get_auth_session()?
-            .map(|s| s.email)
+        owner_email: session
+            .as_ref()
+            .map(|s| s.email.clone())
             .unwrap_or_default(),
         part_of_speech: input.part_of_speech.trim().to_string(),
     };
 
+    // Save locally FIRST so UI, macOS Services, and Anki confirm immediately (<10ms).
     services.store.upsert_word(&lang, &word)?;
-    if should_enqueue {
-        let payload = serde_json::json!({ "lang": lang, "localId": word.id, "input": input });
-        let _ = services
+    let pending_op_id = if has_cloud {
+        let payload = serde_json::json!({ "lang": lang, "localId": local_id, "input": input });
+        services
             .store
-            .enqueue_pending_op("ADD_WORD", &payload.to_string());
-    }
+            .enqueue_pending_op("ADD_WORD", &payload.to_string())
+            .ok()
+    } else {
+        None
+    };
+
     refresh_tray(&app, &services.store, &lang);
     let _ = app.emit("notewords:words-changed", ());
+
+    // Background enrichment (Datamuse IPA, Google Apps Script sync, or offline EN->VI translation)
+    let bg_app = app.clone();
+    let bg_store = Arc::clone(&services.store);
+    let bg_http = services.http.clone();
+    let bg_gas_url = config.gas_url.clone();
+    let bg_lang = lang.clone();
+    let mut bg_input = input;
+
+    tauri::async_runtime::spawn(async move {
+        if needs_ipa {
+            let key = phonetics::normalize_lookup_word(&cleaned_word);
+            let fetched = phonetics::fetch_datamuse_ipa(&bg_http, &cleaned_word).await;
+            let _ = bg_store.set_cached_phonetic(&key, &fetched);
+            if !fetched.is_empty() {
+                bg_input.phonetic = fetched.clone();
+                if bg_store
+                    .update_word_enrichment(&local_id, Some(&fetched), None)
+                    .unwrap_or(false)
+                {
+                    let _ = bg_app.emit("notewords:words-changed", ());
+                }
+            }
+        }
+
+        if has_cloud {
+            if let Some(sess) = session {
+                match gas_client::add_word(&bg_http, &bg_gas_url, &sess, &bg_lang, &bg_input).await
+                {
+                    Ok(saved) => {
+                        let has_followup = pending_op_id
+                            .map(|op_id| bg_store.has_followup_pending_op_for_id(&local_id, op_id))
+                            .unwrap_or(false);
+                        if !has_followup {
+                            let _ = bg_store.replace_local_word(&local_id, &bg_lang, &saved);
+                            if let Some(op_id) = pending_op_id {
+                                let _ = bg_store.remove_pending_op(op_id);
+                            }
+                            refresh_tray(&bg_app, &bg_store, &bg_lang);
+                            let _ = bg_app.emit("notewords:words-changed", ());
+                        }
+                        return;
+                    }
+                    Err(err) => {
+                        if gas_client::is_terminal_sync_error(&err) {
+                            if let Some(op_id) = pending_op_id {
+                                let _ = bg_store.remove_pending_op(op_id);
+                            }
+                        }
+                        // Fall through to best-effort local EN -> VI translation while queued offline
+                    }
+                }
+            }
+        }
+
+        if bg_input.meaning.trim().is_empty() && bg_lang.eq_ignore_ascii_case("English") {
+            let translated = gas_client::translate_en_to_vi(&bg_http, &cleaned_word).await;
+            if bg_store
+                .update_word_enrichment(&local_id, None, Some(&translated))
+                .unwrap_or(false)
+            {
+                let _ = bg_app.emit("notewords:words-changed", ());
+            }
+        }
+    });
+
     Ok(word)
 }
 

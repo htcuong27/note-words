@@ -1,5 +1,6 @@
 import sqlite3
 import subprocess
+import threading
 import time
 from contextlib import closing
 from html import escape
@@ -14,20 +15,40 @@ SENTENCE = Path(__file__).with_name("sentence.js").read_text(encoding="utf-8")
 DB = Path.home() / "Library/Application Support/com.notewords.macos/notewords.db"
 
 
-def send(text):
+def start_send(text):
     try:
-        result = subprocess.run(
+        proc = subprocess.Popen(
             ["/usr/bin/osascript", "-l", "JavaScript", str(Path(__file__).with_name("send.js"))],
-            input=text.encode("utf-8"), timeout=15,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
-        return result.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+        if proc.stdin:
+            proc.stdin.write(text.encode("utf-8"))
+            proc.stdin.close()
+        return proc
+    except OSError:
+        return None
+
+
+def reap_async(proc):
+    def _wait():
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        except OSError:
+            pass
+
+    threading.Thread(target=_wait, daemon=True).start()
 
 
 def save_and_check(text, context):
     try:
-        with closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(
+            sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True, timeout=2, isolation_level=None)
+        ) as db:
             def lookup():
                 return db.execute(
                     """SELECT context FROM words WHERE lower(word) = lower(?)
@@ -40,13 +61,22 @@ def save_and_check(text, context):
             if existing and (existing[0].strip() or not context):
                 return "duplicate"
             payload = f"NoteWords-Anki/1\n{text}\n{context}" if context else text
-            if not send(payload):
+            proc = start_send(payload)
+            if proc is None:
                 return "error"
-            for _ in range(90):
-                row = lookup()
-                if row and (not context or row[0].strip() == context):
-                    return "example" if context else "saved"
-                time.sleep(0.5)
+
+            deadline = time.monotonic() + 15.0
+            try:
+                while time.monotonic() < deadline:
+                    row = lookup()
+                    if row and (not context or row[0].strip() == context):
+                        return "example" if context else "saved"
+                    rc = proc.poll()
+                    if rc is not None and rc != 0:
+                        return "error"
+                    time.sleep(0.05)
+            finally:
+                reap_async(proc)
     except sqlite3.Error:
         return "unverified"
     return "unverified"
