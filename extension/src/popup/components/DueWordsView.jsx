@@ -86,18 +86,18 @@ export default function DueWordsView({
       {/* Section Title + Due Count Badge + Quick Controls (only when ready) */}
       {isReady && (
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-amber-200/80 bg-amber-50 text-amber-900">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-amber-200/80 bg-amber-50 text-amber-900">
               <BookOpen className="h-4 w-4" aria-hidden="true" />
             </span>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <h1 className="nw-headword text-lg font-bold text-stone-900">
+                <h1 className="nw-headword truncate text-base leading-tight font-bold text-stone-900">
                   {t.wordsHeading}
                 </h1>
                 <span
                   aria-label={t.dueCountAria(dueWords.length)}
-                  className={`nw-count-badge nw-tabular inline-flex min-w-6 items-center justify-center rounded-full px-2 py-0.5 text-xs font-bold ${
+                  className={`nw-count-badge nw-tabular inline-flex shrink-0 min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] leading-none font-bold ${
                     dueWords.length > 0
                       ? 'bg-blue-700 text-white shadow-2xs'
                       : 'bg-stone-200 text-stone-800'
@@ -107,28 +107,28 @@ export default function DueWordsView({
                 </span>
               </div>
               {lastUpdatedAt && (
-                <p className="text-[11px] text-stone-600">
+                <p className="mt-0.5 truncate text-[11px] leading-tight text-stone-600">
                   {formatCacheTime(lastUpdatedAt, t)}
                 </p>
               )}
             </div>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             {dueWords.length > 0 && (
               <button
                 type="button"
                 onClick={onToggleShowMeanings}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-stone-700 transition-colors hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-blue-700"
+                className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-stone-200 bg-white px-2 text-[11px] font-semibold text-stone-700 transition-colors hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-blue-700"
               >
                 {showMeanings ? (
                   <EyeOff
-                    className="h-3.5 w-3.5 text-blue-700"
+                    className="h-3.5 w-3.5 shrink-0 text-blue-700"
                     aria-hidden="true"
                   />
                 ) : (
                   <Eye
-                    className="h-3.5 w-3.5 text-blue-700"
+                    className="h-3.5 w-3.5 shrink-0 text-blue-700"
                     aria-hidden="true"
                   />
                 )}
@@ -142,7 +142,7 @@ export default function DueWordsView({
               onClick={onRefresh}
               aria-label={t.refreshAria}
               title={t.refreshAria}
-              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-stone-200 bg-white text-stone-700 transition-colors hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-blue-700 disabled:opacity-50"
+              className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-stone-200 bg-white text-stone-700 transition-colors hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-blue-700 disabled:opacity-50"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loadingWords ? 'animate-spin text-blue-700' : ''}`}
