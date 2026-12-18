@@ -11,6 +11,14 @@ const MAX_CACHE_ENTRIES = 500;
 const MAX_CONCURRENT_FETCHES = 4;
 const PERSIST_DEBOUNCE_MS = 400;
 
+function hasChromeLocalStorage() {
+  return (
+    typeof chrome !== 'undefined' &&
+    Boolean(chrome.storage?.local?.get) &&
+    Boolean(chrome.storage?.local?.set)
+  );
+}
+
 const IPA_VOWELS = 'iɪeɛæaɑɒɔoʊuʌəɚɜɝɨʉʏøœɐɶɯɤ';
 const IPA_NUCLEUS_RE = new RegExp(`[${IPA_VOWELS}]+ː?`, 'g');
 const IPA_STRESS_TOKEN_RE = new RegExp(
@@ -23,6 +31,7 @@ const inflightMap = new Map();
 const fetchQueue = [];
 let activeFetches = 0;
 let storageLoaded = false;
+let chromeStorageHydrating = null;
 let persistTimer = null;
 let persistDirty = false;
 let flushListenersAttached = false;
@@ -52,9 +61,56 @@ export function normalizeIpaString(raw) {
   return `/${trimmed}/`;
 }
 
+function hydrateCacheObject(parsed) {
+  if (!parsed || typeof parsed !== 'object') return false;
+  const now = Date.now();
+  let pruned = false;
+  for (const [key, tuple] of Object.entries(parsed)) {
+    if (!Array.isArray(tuple) || tuple.length < 2) {
+      pruned = true;
+      continue;
+    }
+    const ipa = typeof tuple[0] === 'string' ? tuple[0] : '';
+    const expiresAt = Number(tuple[1]) || 0;
+    if (expiresAt > now) {
+      if (!memoryCache.has(key)) {
+        memoryCache.set(key, { ipa, expiresAt });
+      }
+    } else {
+      pruned = true;
+    }
+  }
+  return pruned;
+}
+
+function hydrateFromChromeStorageOnce() {
+  if (!hasChromeLocalStorage()) return Promise.resolve();
+  if (chromeStorageHydrating) return chromeStorageHydrating;
+
+  chromeStorageHydrating = chrome.storage.local
+    .get([STORAGE_KEY])
+    .then((data) => {
+      const parsed = data?.[STORAGE_KEY];
+      const pruned = hydrateCacheObject(parsed);
+      if (pruned || memoryCache.size > MAX_CACHE_ENTRIES) {
+        persistStorageCache();
+      }
+    })
+    .catch(() => {
+      // Ignore chrome.storage.local read errors
+    });
+
+  return chromeStorageHydrating;
+}
+
 function loadStorageCacheOnce() {
   if (storageLoaded) return;
   storageLoaded = true;
+
+  if (hasChromeLocalStorage()) {
+    void hydrateFromChromeStorageOnce();
+  }
+
   if (typeof localStorage === 'undefined') return;
 
   try {
@@ -63,23 +119,7 @@ function loadStorageCacheOnce() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return;
-
-    const now = Date.now();
-    let pruned = false;
-    for (const [key, tuple] of Object.entries(parsed)) {
-      if (!Array.isArray(tuple) || tuple.length < 2) {
-        pruned = true;
-        continue;
-      }
-      const ipa = typeof tuple[0] === 'string' ? tuple[0] : '';
-      const expiresAt = Number(tuple[1]) || 0;
-      if (expiresAt > now) {
-        memoryCache.set(key, { ipa, expiresAt });
-      } else {
-        pruned = true;
-      }
-    }
+    const pruned = hydrateCacheObject(parsed);
 
     if (pruned || memoryCache.size > MAX_CACHE_ENTRIES) {
       persistStorageCache();
@@ -95,33 +135,49 @@ function persistStorageCache() {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
-  if (typeof localStorage === 'undefined') return;
-  try {
-    const now = Date.now();
-    for (const [k, v] of memoryCache.entries()) {
-      if (!v || v.expiresAt <= now) {
-        memoryCache.delete(k);
+
+  const now = Date.now();
+  for (const [k, v] of memoryCache.entries()) {
+    if (!v || v.expiresAt <= now) {
+      memoryCache.delete(k);
+    }
+  }
+
+  while (memoryCache.size > MAX_CACHE_ENTRIES) {
+    const oldestKey = memoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    memoryCache.delete(oldestKey);
+  }
+
+  if (memoryCache.size === 0) {
+    if (hasChromeLocalStorage()) {
+      chrome.storage.local.remove([STORAGE_KEY]).catch(() => {});
+    }
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
       }
     }
+    return;
+  }
 
-    while (memoryCache.size > MAX_CACHE_ENTRIES) {
-      const oldestKey = memoryCache.keys().next().value;
-      if (oldestKey === undefined) break;
-      memoryCache.delete(oldestKey);
-    }
+  const compact = {};
+  for (const [k, v] of memoryCache.entries()) {
+    compact[k] = [v.ipa, v.expiresAt];
+  }
 
-    if (memoryCache.size === 0) {
-      localStorage.removeItem(STORAGE_KEY);
-      return;
-    }
+  if (hasChromeLocalStorage()) {
+    chrome.storage.local.set({ [STORAGE_KEY]: compact }).catch(() => {});
+  }
 
-    const compact = {};
-    for (const [k, v] of memoryCache.entries()) {
-      compact[k] = [v.ipa, v.expiresAt];
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
+    } catch {
+      // Ignore storage errors
     }
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
-  } catch {
-    // Ignore storage errors
   }
 }
 
@@ -248,6 +304,9 @@ export async function fetchPhonetic(word, lang = 'English') {
   if (!isEnglishLang(lang)) return '';
   const key = normalizeLookupWord(word);
   if (!key) return '';
+
+  loadStorageCacheOnce();
+  await hydrateFromChromeStorageOnce();
 
   const cached = getCachedPhonetic(key, lang);
   if (cached !== undefined) {

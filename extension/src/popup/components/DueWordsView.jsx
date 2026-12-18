@@ -1,20 +1,24 @@
-import { useEffect, useRef } from 'react';
-import gsap from 'gsap';
-import { m } from 'motion/react';
+import { useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
   BookOpen,
   CheckCircle2,
   ChevronDown,
+  CloudOff,
   ExternalLink,
   Eye,
   EyeOff,
   Loader2,
   LogIn,
   LogOut,
+  PauseCircle,
+  Plus,
   RefreshCw,
+  RotateCcw,
+  Search,
   Settings,
+  X,
 } from 'lucide-react';
 import { formatCacheTime } from '../i18n';
 import VirtualDueWordList from './VirtualDueWordList';
@@ -37,9 +41,22 @@ export default function DueWordsView({
   speechAvailable,
   speakingId,
   sheetLang,
+  uiLang,
+  pendingCount,
+  isPaused,
+  pausedMinutesLeft,
+  currentHostname,
+  isCurrentSiteDisabled,
+  undoEntry,
   t,
   onToggleShowMeanings,
   onRefresh,
+  onFlushPending,
+  onResumeCapture,
+  onEnableCurrentSite,
+  onUndoReview,
+  onRateWord,
+  onQuickAddWord,
   onOpenSettings,
   onSignIn,
   onSignOut,
@@ -52,34 +69,67 @@ export default function DueWordsView({
 }) {
   const isReady = isAuthenticated && isConfigured;
   const activeSignInError = wordsError || errorMsg;
-  const caughtUpRef = useRef(null);
 
-  useEffect(() => {
-    if (!loaded || !isReady || loadingWords || wordsError || dueWords.length > 0) {
-      return;
-    }
-    const root = caughtUpRef.current;
-    if (!root) return;
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterMode, setFilterMode] = useState('all'); // 'all' | 'new' | 'review'
+  const [showQuickAdd, setShowQuickAdd] = useState(false);
+  const [quickWord, setQuickWord] = useState('');
+  const [quickMeaning, setQuickMeaning] = useState('');
+  const [quickContext, setQuickContext] = useState('');
+  const [quickSaving, setQuickSaving] = useState(false);
+  const [quickFeedback, setQuickFeedback] = useState(null); // { type: 'success'|'warning'|'error', text: string }
 
-    const mm = gsap.matchMedia();
-    mm.add(
-      { reduceMotion: '(prefers-reduced-motion: reduce)' },
-      (context) => {
-        if (context.conditions.reduceMotion) return;
-        gsap.from('.nw-caught-icon', {
-          scale: 0.55,
-          rotation: -15,
-          autoAlpha: 0,
-          duration: 0.4,
-          ease: 'back.out(1.7)',
-          clearProps: 'transform,opacity,visibility',
+  const filteredWords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return dueWords.filter((item) => {
+      const rep = Number(item.repetition) || 0;
+      if (filterMode === 'new' && rep !== 0) return false;
+      if (filterMode === 'review' && rep === 0) return false;
+      if (!q) return true;
+      return (
+        String(item.word || '').toLowerCase().includes(q) ||
+        String(item.meaning || '').toLowerCase().includes(q) ||
+        String(item.context || '').toLowerCase().includes(q)
+      );
+    });
+  }, [dueWords, searchQuery, filterMode]);
+
+  const handleQuickAddSubmit = async (e) => {
+    e.preventDefault();
+    const cleanedWord = quickWord.trim();
+    if (!cleanedWord || quickSaving || !onQuickAddWord) return;
+
+    setQuickSaving(true);
+    setQuickFeedback(null);
+    try {
+      const res = await onQuickAddWord({
+        word: cleanedWord,
+        meaning: quickMeaning.trim(),
+        context: quickContext.trim(),
+      });
+      if (res?.ok) {
+        if (res.queued) {
+          setQuickFeedback({ type: 'warning', text: t.quickAddQueued(cleanedWord) });
+        } else if (res.duplicate) {
+          setQuickFeedback({ type: 'warning', text: t.quickAddDuplicate(cleanedWord) });
+        } else {
+          setQuickFeedback({ type: 'success', text: t.quickAddSaved(cleanedWord) });
+        }
+        setQuickWord('');
+        setQuickMeaning('');
+        setQuickContext('');
+      } else if (res?.duplicate) {
+        setQuickFeedback({ type: 'warning', text: t.quickAddDuplicate(cleanedWord) });
+      } else {
+        setQuickFeedback({
+          type: 'error',
+          text: res?.error || 'Failed to save word.',
         });
-      },
-      caughtUpRef
-    );
-
-    return () => mm.revert();
-  }, [loaded, isReady, loadingWords, wordsError, dueWords.length]);
+      }
+    } finally {
+      setQuickSaving(false);
+    }
+  };
 
   return (
     <div className="space-y-3.5">
@@ -138,6 +188,29 @@ export default function DueWordsView({
 
             <button
               type="button"
+              onClick={() => {
+                setShowQuickAdd((prev) => !prev);
+                setQuickFeedback(null);
+              }}
+              aria-expanded={showQuickAdd}
+              aria-label={t.quickAddAria}
+              title={t.quickAddAria}
+              className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                showQuickAdd
+                  ? 'border-blue-700 bg-blue-700 text-white'
+                  : 'border-stone-200 bg-white text-blue-700 hover:border-blue-200 hover:bg-blue-50'
+              }`}
+            >
+              <Plus
+                className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                  showQuickAdd ? 'rotate-45' : 'rotate-0'
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+
+            <button
+              type="button"
               disabled={loadingWords}
               onClick={onRefresh}
               aria-label={t.refreshAria}
@@ -150,6 +223,171 @@ export default function DueWordsView({
               />
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Collapsible Quick Add Word Form */}
+      {isReady && showQuickAdd && (
+        <form
+          onSubmit={handleQuickAddSubmit}
+          className="nw-reveal-in space-y-2 rounded-xl border border-blue-200/80 bg-white p-3 shadow-2xs"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-stone-900">
+              {t.quickAddTitle}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowQuickAdd(false)}
+              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-stone-500 hover:bg-stone-100 hover:text-stone-800"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+          <input
+            type="text"
+            required
+            value={quickWord}
+            onChange={(e) => setQuickWord(e.target.value)}
+            placeholder={t.quickAddWordPlaceholder}
+            className="w-full rounded-lg border border-stone-300 bg-[#FAF8F4] px-2.5 py-1.5 text-xs text-stone-900 placeholder:text-stone-500 focus:border-blue-700 focus:bg-white focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
+          />
+          <input
+            type="text"
+            value={quickMeaning}
+            onChange={(e) => setQuickMeaning(e.target.value)}
+            placeholder={t.quickAddMeaningPlaceholder}
+            className="w-full rounded-lg border border-stone-200 bg-[#FAF8F4] px-2.5 py-1.5 text-xs text-stone-900 placeholder:text-stone-500 focus:border-blue-700 focus:bg-white focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
+          />
+          <input
+            type="text"
+            value={quickContext}
+            onChange={(e) => setQuickContext(e.target.value)}
+            placeholder={t.quickAddContextPlaceholder}
+            className="w-full rounded-lg border border-stone-200 bg-[#FAF8F4] px-2.5 py-1.5 text-xs text-stone-900 placeholder:text-stone-500 focus:border-blue-700 focus:bg-white focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
+          />
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            {quickFeedback ? (
+              <p
+                role="status"
+                className={`truncate text-[11px] font-medium ${
+                  quickFeedback.type === 'success'
+                    ? 'text-emerald-700'
+                    : quickFeedback.type === 'warning'
+                      ? 'text-amber-800'
+                      : 'text-rose-700'
+                }`}
+              >
+                {quickFeedback.text}
+              </p>
+            ) : (
+              <span />
+            )}
+            <button
+              type="submit"
+              disabled={quickSaving || !quickWord.trim()}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-blue-700 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-50"
+            >
+              {quickSaving && (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              )}
+              <span>{quickSaving ? t.quickAddSaving : t.quickAddSubmit}</span>
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Search & Filter Bar */}
+      {isReady && dueWords.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-stone-400"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t.searchPlaceholder}
+              className="w-full rounded-xl border border-stone-200 bg-white py-1.5 pr-7 pl-8 text-xs text-stone-900 placeholder:text-stone-400 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label={t.clearSearchAria}
+                className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-stone-400 hover:bg-stone-100 hover:text-stone-700"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            {[
+              { id: 'all', label: t.filterAll },
+              { id: 'new', label: t.filterNew },
+              { id: 'review', label: t.filterReview },
+            ].map((tab) => {
+              const active = filterMode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilterMode(tab.id)}
+                  aria-pressed={active}
+                  className={`cursor-pointer rounded-lg px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                    active
+                      ? 'bg-blue-700 text-white'
+                      : 'border border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Status Banners: Offline Queue / Capture Paused or Site Disabled */}
+      {isReady && pendingCount > 0 && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-950"
+        >
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <CloudOff className="h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+            <span className="truncate">{t.pendingSyncMsg(pendingCount)}</span>
+          </span>
+          <button
+            type="button"
+            disabled={loadingWords}
+            onClick={onFlushPending}
+            className="shrink-0 cursor-pointer rounded-md bg-amber-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-colors hover:bg-amber-800 disabled:opacity-50"
+          >
+            {t.syncNow}
+          </button>
+        </div>
+      )}
+
+      {isReady && (isPaused || (currentHostname && isCurrentSiteDisabled)) && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-100/90 px-3 py-2 text-[11px] font-medium text-stone-800">
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <PauseCircle className="h-3.5 w-3.5 shrink-0 text-stone-600" aria-hidden="true" />
+            <span className="truncate">
+              {isPaused
+                ? t.pausedRemaining(pausedMinutesLeft)
+                : t.disabledOnSite(currentHostname)}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={isPaused ? onResumeCapture : onEnableCurrentSite}
+            className="shrink-0 cursor-pointer rounded-md border border-stone-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-blue-700 transition-colors hover:bg-blue-50"
+          >
+            {isPaused ? t.resumeNow : t.enableSite}
+          </button>
         </div>
       )}
 
@@ -348,10 +586,7 @@ export default function DueWordsView({
           </div>
         </div>
       ) : dueWords.length === 0 ? (
-        <div
-          ref={caughtUpRef}
-          className="rounded-2xl border border-stone-200 bg-white p-6 text-center shadow-2xs"
-        >
+        <div className="rounded-2xl border border-stone-200 bg-white p-6 text-center shadow-2xs">
           <CheckCircle2
             className="nw-caught-icon mx-auto h-9 w-9 text-emerald-700"
             aria-hidden="true"
@@ -363,27 +598,62 @@ export default function DueWordsView({
             {t.allCaughtUpDesc}
           </p>
         </div>
+      ) : filteredWords.length === 0 ? (
+        <div className="rounded-2xl border border-stone-200 bg-white p-5 text-center shadow-2xs">
+          <p className="text-xs font-medium text-stone-600">{t.noFilterMatch}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery('');
+              setFilterMode('all');
+            }}
+            className="mt-2 inline-flex cursor-pointer items-center rounded-lg border border-stone-300 bg-[#FAF8F4] px-2.5 py-1 text-[11px] font-semibold text-stone-800 hover:bg-stone-100"
+          >
+            {t.resetFilter}
+          </button>
+        </div>
       ) : (
         <VirtualDueWordList
-          words={dueWords}
+          words={filteredWords}
           showMeanings={showMeanings}
           revealedIds={revealedIds}
           speechAvailable={speechAvailable}
           speakingId={speakingId}
           sheetLang={sheetLang}
+          uiLang={uiLang}
           t={t}
           onToggleReveal={onToggleReveal}
           onSpeak={onSpeak}
+          onRate={onRateWord}
         />
       )}
 
+      {/* Undo Review Toast (3.5s window) */}
+      {undoEntry && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="nw-reveal-in flex items-center justify-between gap-2 rounded-xl border border-stone-800 bg-stone-900 px-3 py-2 text-[11px] font-medium text-stone-100 shadow-sm"
+        >
+          <span className="truncate">
+            {t.reviewedToast(undoEntry.item.word, undoEntry.intervalLabel)}
+          </span>
+          <button
+            type="button"
+            onClick={onUndoReview}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-blue-600 px-2 py-0.5 text-[11px] font-semibold text-white transition-colors hover:bg-blue-500 focus-visible:outline-2 focus-visible:outline-white"
+          >
+            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+            <span>{t.undo}</span>
+          </button>
+        </div>
+      )}
+
       {/* Launch Web App CTA */}
-      <m.button
+      <button
         type="button"
-        whileHover={{ y: -1 }}
-        whileTap={{ scale: 0.98 }}
         onClick={onOpenWebApp}
-        className={`inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+        className={`inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold transition-all hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
           isAuthenticated && isConfigured
             ? 'bg-blue-700 text-white shadow-xs hover:bg-blue-800'
             : 'border border-stone-300 bg-white text-stone-800 shadow-2xs hover:bg-stone-50'
@@ -395,7 +665,7 @@ export default function DueWordsView({
             : t.openWebApp}
         </span>
         <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-      </m.button>
+      </button>
     </div>
   );
 }

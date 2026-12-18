@@ -6,7 +6,9 @@
   "permissions": [
     "storage",
     "alarms",
-    "identity"
+    "identity",
+    "contextMenus",
+    "activeTab"
   ],
   "host_permissions": [
     "https://note-word.pages.dev/*",
@@ -35,6 +37,15 @@
   "background": {
     "service_worker": "background.js",
     "type": "module"
+  },
+  "commands": {
+    "save-selected-word": {
+      "suggested_key": {
+        "default": "Alt+S",
+        "mac": "Alt+S"
+      },
+      "description": "Save selected word to NoteWords"
+    }
   },
   "content_scripts": [
     {

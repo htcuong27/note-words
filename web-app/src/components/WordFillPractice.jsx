@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import gsap from 'gsap';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
   Check,
+  Lightbulb,
   Sparkles,
   Volume2,
 } from 'lucide-react';
@@ -37,10 +37,10 @@ export default function WordFillPractice({
   const [fullInput, setFullInput] = useState('');
   const [failedWrongIndices, setFailedWrongIndices] = useState(null);
   const [failedFullAnswer, setFailedFullAnswer] = useState(null);
-  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [speakingKind, setSpeakingKind] = useState(''); // '' | 'word' | 'slow'
+  const [hintsUsed, setHintsUsed] = useState(0);
   const inputRefs = useRef({});
   const fullInputRef = useRef(null);
-  const inputContainerRef = useRef(null);
   const continueBtnRef = useRef(null);
   const passedRef = useRef(false);
   const lastFocusedBlankIdxRef = useRef(null);
@@ -69,6 +69,7 @@ export default function WordFillPractice({
     setFullInput('');
     setFailedWrongIndices(null);
     setFailedFullAnswer(null);
+    setHintsUsed(0);
     if (isFullMode) {
       requestAnimationFrame(() => {
         fullInputRef.current?.focus();
@@ -83,28 +84,6 @@ export default function WordFillPractice({
 
   useEffect(() => {
     if (!isFailed) return;
-    const container = inputContainerRef.current;
-    const mm = gsap.matchMedia();
-    if (container) {
-      mm.add(
-        { reduceMotion: '(prefers-reduced-motion: reduce)' },
-        (context) => {
-          if (context.conditions.reduceMotion) return;
-          gsap
-            .timeline()
-            .to(container, { x: -8, duration: 0.055, ease: 'power2.inOut' })
-            .to(container, { x: 8, duration: 0.055, ease: 'power2.inOut' })
-            .to(container, { x: -5, duration: 0.05, ease: 'power2.inOut' })
-            .to(container, { x: 5, duration: 0.05, ease: 'power2.inOut' })
-            .to(container, {
-              x: 0,
-              duration: 0.06,
-              ease: 'power2.out',
-              clearProps: 'x',
-            });
-        }
-      );
-    }
 
     requestAnimationFrame(() => {
       continueBtnRef.current?.focus();
@@ -117,7 +96,6 @@ export default function WordFillPractice({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      mm.revert();
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [isFailed, onWrongRequeue]);
@@ -127,12 +105,108 @@ export default function WordFillPractice({
     setFailedWrongIndices(null);
     setFailedFullAnswer(null);
     return () => {
-      setIsSpeaking(false);
+      setSpeakingKind('');
       if (!passedRef.current) {
         stopSpeaking();
       }
     };
   }, [card?.id]);
+
+  const tryAutoAdvance = useCallback(
+    (nextInputs) => {
+      const filledAll =
+        blankIndices.length > 0 &&
+        blankIndices.every((idx) => String(nextInputs[idx] || '').trim().length > 0);
+      if (!filledAll) return false;
+
+      const { isCorrect } = checkFillAnswer(card?.word, blankIndices, nextInputs);
+      if (!isCorrect) return false;
+
+      setFailedWrongIndices(null);
+      passedRef.current = true;
+      onSuccess?.();
+      return true;
+    },
+    [blankIndices, card?.word, onSuccess]
+  );
+
+  const handleHint = useCallback(() => {
+    if (!card?.word || isFailed) return;
+
+    if (isFullMode) {
+      const expected = String(card.word || '').replace(/\s+/g, ' ').trim();
+      if (!expected) return;
+      const current = fullInput;
+      let matchLen = 0;
+      while (
+        matchLen < expected.length &&
+        matchLen < current.length &&
+        current[matchLen].toLocaleLowerCase() ===
+          expected[matchLen].toLocaleLowerCase()
+      ) {
+        matchLen += 1;
+      }
+      if (matchLen >= expected.length) return;
+      const nextVal = expected.slice(0, matchLen + 1);
+      setFullInput(nextVal);
+      setHintsUsed((c) => c + 1);
+      requestAnimationFrame(() => fullInputRef.current?.focus());
+      return;
+    }
+
+    const chars = Array.from(String(card.word || ''));
+    const targetPos = blankIndices.findIndex((idx) => {
+      const actual = String(inputs[idx] || '').trim().toLocaleLowerCase();
+      const expected = String(chars[idx] || '').toLocaleLowerCase();
+      return !actual || actual !== expected;
+    });
+    if (targetPos === -1) return;
+
+    const targetIdx = blankIndices[targetPos];
+    const nextInputs = {
+      ...inputs,
+      [targetIdx]: chars[targetIdx] || '',
+    };
+    setInputs(nextInputs);
+    setHintsUsed((c) => c + 1);
+
+    if (tryAutoAdvance(nextInputs)) {
+      return;
+    }
+
+    const nextEmptyPos = blankIndices.findIndex(
+      (idx) => !String(nextInputs[idx] || '').trim()
+    );
+    const focusPos =
+      nextEmptyPos !== -1
+        ? nextEmptyPos
+        : Math.min(blankIndices.length - 1, targetPos + 1);
+    const focusEl = inputRefs.current[blankIndices[focusPos]];
+    requestAnimationFrame(() => focusEl?.focus());
+  }, [blankIndices, card?.word, fullInput, inputs, isFailed, isFullMode, tryAutoAdvance]);
+
+  // Shortcut: H (outside inputs) or Alt+H (inside inputs) reveals 1 letter hint
+  useEffect(() => {
+    if (isFailed) return;
+    const onKeyDown = (e) => {
+      const isHKey = e.code === 'KeyH' || e.key.toLowerCase() === 'h';
+      if (!isHKey || e.metaKey || e.ctrlKey) return;
+
+      const tag = e.target?.tagName?.toLowerCase();
+      const inInput =
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        e.target?.isContentEditable;
+
+      if (e.altKey || !inInput) {
+        e.preventDefault();
+        handleHint();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFailed, handleHint]);
 
   if (!card) return null;
 
@@ -141,26 +215,13 @@ export default function WordFillPractice({
     : blankIndices.length > 0 &&
       blankIndices.every((idx) => String(inputs[idx] || '').trim().length > 0);
 
-  const tryAutoAdvance = (nextInputs) => {
-    const filledAll =
-      blankIndices.length > 0 &&
-      blankIndices.every((idx) => String(nextInputs[idx] || '').trim().length > 0);
-    if (!filledAll) return false;
-
-    const { isCorrect } = checkFillAnswer(card.word, blankIndices, nextInputs);
-    if (!isCorrect) return false;
-
-    setFailedWrongIndices(null);
-    passedRef.current = true;
-    onSuccess?.();
-    return true;
-  };
-
-  const handleSpeak = () => {
+  const handleSpeak = (rate = 0.95) => {
+    const kind = rate < 0.85 ? 'slow' : 'word';
     speakWord(card.word, lang, {
-      onStart: () => setIsSpeaking(true),
-      onEnd: () => setIsSpeaking(false),
-      onError: () => setIsSpeaking(false),
+      rate,
+      onStart: () => setSpeakingKind(kind),
+      onEnd: () => setSpeakingKind(''),
+      onError: () => setSpeakingKind(''),
     });
     if (isFailed) {
       continueBtnRef.current?.focus();
@@ -319,6 +380,11 @@ export default function WordFillPractice({
               ? t.fullModeTag
               : t.blanksCount(blankIndices.length, totalFillable)}
           </span>
+          {hintsUsed > 0 && (
+            <span className="rounded-full bg-amber-50 px-2.5 py-1 font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
+              {t.hintUsedCount(hintsUsed)}
+            </span>
+          )}
           {wrongAttempts > 0 && (
             <span className="rounded-full bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 ring-1 ring-inset ring-rose-200">
               {t.wrongCount(wrongAttempts)}
@@ -341,19 +407,34 @@ export default function WordFillPractice({
             )}
           </h2>
           {speechAvailable && (
-            <button
-              type="button"
-              onClick={handleSpeak}
-              aria-label={flashT.pronounceAria(card.word)}
-              title={t.pronounceTitle}
-              className={`inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
-                isSpeaking
-                  ? 'border-blue-600 bg-blue-700 text-white shadow-xs'
-                  : 'border-stone-200 bg-[#FAF8F4] text-blue-700 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800'
-              }`}
-            >
-              <Volume2 className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleSpeak(0.95)}
+                aria-label={flashT.pronounceAria(card.word)}
+                title={t.pronounceTitle}
+                className={`inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+                  speakingKind === 'word'
+                    ? 'border-blue-600 bg-blue-700 text-white shadow-xs'
+                    : 'border-stone-200 bg-[#FAF8F4] text-blue-700 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800'
+                }`}
+              >
+                <Volume2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSpeak(0.7)}
+                aria-label={flashT.slowPronounceAria(card.word)}
+                title={t.slowPronounceTitle}
+                className={`inline-flex h-8 cursor-pointer items-center justify-center rounded-full border px-2 font-mono text-[11px] font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+                  speakingKind === 'slow'
+                    ? 'border-blue-600 bg-blue-700 text-white'
+                    : 'border-stone-200 bg-[#FAF8F4] text-stone-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800'
+                }`}
+              >
+                0.7×
+              </button>
+            </div>
           )}
         </div>
 
@@ -370,7 +451,7 @@ export default function WordFillPractice({
 
       {/* Spelling Input Form */}
       <form onSubmit={handleSubmit} className="mt-4 space-y-5">
-        <div ref={inputContainerRef}>
+        <div className={isFailed ? 'nw-shake' : ''}>
           {isFullMode ? (
             <div className="mx-auto max-w-md">
               <input
@@ -442,14 +523,29 @@ export default function WordFillPractice({
                 {t.backToCardBtn}
               </button>
 
-              <button
-                type="submit"
-                disabled={!allFilled}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Check className="h-4 w-4" aria-hidden="true" />
-                {t.checkBtn}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleHint}
+                  title={t.hintTitle}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm font-semibold text-amber-900 transition-colors hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-amber-700"
+                >
+                  <Lightbulb className="h-4 w-4" aria-hidden="true" />
+                  <span>{t.hintBtn}</span>
+                  <kbd className="hidden rounded bg-white/80 px-1 py-0.5 font-mono text-[10px] text-amber-900 sm:inline">
+                    Alt+H
+                  </kbd>
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={!allFilled}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                  {t.checkBtn}
+                </button>
+              </div>
             </>
           ) : (
             <button

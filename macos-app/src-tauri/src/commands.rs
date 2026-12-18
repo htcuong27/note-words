@@ -5,10 +5,11 @@ use chrono::Utc;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::gas_client;
+use crate::logger;
 use crate::models::{
     AddWordInput, AppConfig, AppStateSnapshot, AuthSession, BackfillPosResult, EditWordInput,
-    FillCheckResult, IntervalPreviews, PhoneticInfo, ReviewWordInput, ReviewWordOutput, SyncResult,
-    Word,
+    FillCheckResult, ImportResult, IntervalPreviews, PhoneticInfo, ReviewAnalytics,
+    ReviewWordInput, ReviewWordOutput, SyncResult, Word,
 };
 use crate::oauth;
 use crate::phonetics;
@@ -16,6 +17,7 @@ use crate::scanner::{self, ScannerStatus};
 use crate::sm2;
 use crate::speech::SpeechPlayer;
 use crate::storage::LocalStore;
+use crate::system;
 use crate::tray;
 use crate::word_fill;
 
@@ -23,6 +25,7 @@ pub struct AppServices {
     pub store: Arc<LocalStore>,
     pub http: reqwest::Client,
     pub speech: Arc<SpeechPlayer>,
+    pub sync_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn clean_word_text(raw: &str) -> String {
@@ -34,15 +37,16 @@ fn clean_word_text(raw: &str) -> String {
         .join(" ")
 }
 
-fn refresh_tray(app: &AppHandle, store: &LocalStore, lang: &str) {
-    if let Ok(stats) = store.get_stats(lang) {
-        tray::update_tray_due_badge(app, stats.due_words);
+pub(crate) fn refresh_tray(app: &AppHandle, store: &LocalStore, lang: &str) {
+    if let Ok(due_words) = store.get_due_count(lang) {
+        tray::update_tray_due_badge(app, due_words);
     }
 }
 
 #[tauri::command]
 pub fn get_app_state(services: State<'_, AppServices>) -> Result<AppStateSnapshot, String> {
-    let config = services.store.get_config()?;
+    let mut config = services.store.get_config()?;
+    config.launch_at_login = system::is_launch_at_login_enabled();
     let auth_session = services.store.get_auth_session()?;
     let stats = services.store.get_stats(&config.lang)?;
     Ok(AppStateSnapshot {
@@ -75,6 +79,14 @@ pub fn save_config(
         _ => "fill".to_string(),
     };
     normalized.google_client_id = normalized.google_client_id.trim().to_string();
+    if normalized.quick_capture_shortcut.trim().is_empty() {
+        normalized.quick_capture_shortcut = crate::models::default_quick_capture_shortcut();
+    } else {
+        normalized.quick_capture_shortcut = normalized.quick_capture_shortcut.trim().to_string();
+    }
+    normalized.daily_reminder_time = system::normalize_reminder_time(&normalized.daily_reminder_time)
+        .unwrap_or_else(crate::models::default_reminder_time);
+    normalized.launch_at_login = system::is_launch_at_login_enabled();
 
     services.store.save_config(&normalized)?;
     refresh_tray(&app, &services.store, &normalized.lang);
@@ -173,7 +185,7 @@ pub async fn add_word(
         let payload = serde_json::json!({ "lang": lang, "localId": local_id, "input": input });
         services
             .store
-            .enqueue_pending_op("ADD_WORD", &payload.to_string())
+            .enqueue_pending_op("ADD_WORD", &local_id, &payload.to_string())
             .ok()
     } else {
         None
@@ -185,6 +197,7 @@ pub async fn add_word(
     // Background enrichment (Datamuse IPA, Google Apps Script sync, or offline EN->VI translation)
     let bg_app = app.clone();
     let bg_store = Arc::clone(&services.store);
+    let bg_sync_lock = Arc::clone(&services.sync_lock);
     let bg_http = services.http.clone();
     let bg_gas_url = config.gas_url.clone();
     let bg_lang = lang.clone();
@@ -208,6 +221,14 @@ pub async fn add_word(
 
         if has_cloud {
             if let Some(sess) = session {
+                let _sync_guard = bg_sync_lock.lock().await;
+                if let Some(op_id) = pending_op_id {
+                    // If `sync_with_cloud` already flushed this ADD_WORD while we waited, skip.
+                    if !bg_store.has_pending_op(op_id) {
+                        return;
+                    }
+                }
+
                 match gas_client::add_word(&bg_http, &bg_gas_url, &sess, &bg_lang, &bg_input).await
                 {
                     Ok(saved) => {
@@ -292,9 +313,11 @@ pub async fn edit_word(
         if let Some(sess) = session {
             if services.store.has_pending_add_for_local_id(&input.id) {
                 let payload = serde_json::json!({ "lang": lang, "input": input });
-                let _ = services
-                    .store
-                    .enqueue_pending_op("EDIT_WORD", &payload.to_string());
+                let _ = services.store.enqueue_pending_op(
+                    "EDIT_WORD",
+                    &input.id,
+                    &payload.to_string(),
+                );
             } else {
                 match gas_client::edit_word(&services.http, &config.gas_url, &sess, &lang, &input)
                     .await
@@ -308,9 +331,11 @@ pub async fn edit_word(
                     Err(err) => {
                         if !gas_client::is_terminal_sync_error(&err) {
                             let payload = serde_json::json!({ "lang": lang, "input": input });
-                            let _ = services
-                                .store
-                                .enqueue_pending_op("EDIT_WORD", &payload.to_string());
+                            let _ = services.store.enqueue_pending_op(
+                                "EDIT_WORD",
+                                &input.id,
+                                &payload.to_string(),
+                            );
                         }
                     }
                 }
@@ -338,18 +363,22 @@ pub async fn delete_word(
         if let Some(sess) = session {
             if services.store.has_pending_add_for_local_id(&id) {
                 let payload = serde_json::json!({ "lang": target_lang, "id": id });
-                let _ = services
-                    .store
-                    .enqueue_pending_op("DELETE_WORD", &payload.to_string());
+                let _ = services.store.enqueue_pending_op(
+                    "DELETE_WORD",
+                    &id,
+                    &payload.to_string(),
+                );
             } else if let Err(err) =
                 gas_client::delete_word(&services.http, &config.gas_url, &sess, &target_lang, &id)
                     .await
             {
                 if !gas_client::is_terminal_sync_error(&err) {
                     let payload = serde_json::json!({ "lang": target_lang, "id": id });
-                    let _ = services
-                        .store
-                        .enqueue_pending_op("DELETE_WORD", &payload.to_string());
+                    let _ = services.store.enqueue_pending_op(
+                        "DELETE_WORD",
+                        &id,
+                        &payload.to_string(),
+                    );
                 }
             }
         }
@@ -380,7 +409,9 @@ pub async fn review_word(
     word.last_reviewed_at = sm2_result.last_reviewed_at.clone();
 
     services.store.upsert_word(&lang, &word)?;
+    let _ = services.store.log_review(&word.id, &lang, input.quality);
     refresh_tray(&app, &services.store, &lang);
+    let _ = app.emit("notewords:words-changed", ());
 
     let mut synced_to_cloud = false;
     if !config.gas_url.trim().is_empty() {
@@ -392,9 +423,11 @@ pub async fn review_word(
                     "sm2": sm2_result,
                     "quality": input.quality,
                 });
-                let _ = services
-                    .store
-                    .enqueue_pending_op("UPDATE_REVIEW", &payload.to_string());
+                let _ = services.store.enqueue_pending_op(
+                    "UPDATE_REVIEW",
+                    &word.id,
+                    &payload.to_string(),
+                );
             } else {
                 match gas_client::update_review(
                     &services.http,
@@ -423,9 +456,11 @@ pub async fn review_word(
                                 "sm2": sm2_result,
                                 "quality": input.quality,
                             });
-                            let _ = services
-                                .store
-                                .enqueue_pending_op("UPDATE_REVIEW", &payload.to_string());
+                            let _ = services.store.enqueue_pending_op(
+                                "UPDATE_REVIEW",
+                                &word.id,
+                                &payload.to_string(),
+                            );
                         }
                     }
                 }
@@ -474,6 +509,19 @@ pub fn analyze_phonetic(ipa: String) -> PhoneticInfo {
 }
 
 #[tauri::command]
+pub fn analyze_phonetics_batch(ipas: Vec<String>) -> HashMap<String, PhoneticInfo> {
+    let mut map = HashMap::with_capacity(ipas.len());
+    for raw in ipas {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || map.contains_key(trimmed) {
+            continue;
+        }
+        map.insert(trimmed.to_string(), phonetics::analyze_ipa_stress(trimmed));
+    }
+    map
+}
+
+#[tauri::command]
 pub async fn lookup_phonetic(
     services: State<'_, AppServices>,
     word: String,
@@ -503,11 +551,26 @@ pub async fn speak_word(
     services: State<'_, AppServices>,
     text: String,
     lang: Option<String>,
+    rate: Option<f32>,
 ) -> Result<String, String> {
     let target_lang = lang.unwrap_or_else(|| "English".to_string());
     services
         .speech
-        .speak(&services.http, &text, &target_lang)
+        .speak_with_rate(&services.http, &text, &target_lang, rate)
+        .await
+}
+
+#[tauri::command]
+pub async fn speak_context(
+    services: State<'_, AppServices>,
+    text: String,
+    lang: Option<String>,
+    rate: Option<f32>,
+) -> Result<String, String> {
+    let target_lang = lang.unwrap_or_else(|| "English".to_string());
+    services
+        .speech
+        .speak_with_rate(&services.http, &text, &target_lang, rate)
         .await
 }
 
@@ -516,11 +579,12 @@ pub fn stop_speaking(services: State<'_, AppServices>) {
     services.speech.stop();
 }
 
-#[tauri::command]
-pub async fn sync_with_cloud(
-    app: AppHandle,
-    services: State<'_, AppServices>,
+pub async fn run_sync_with_cloud(
+    app: &AppHandle,
+    services: &AppServices,
 ) -> Result<SyncResult, String> {
+    let _sync_guard = services.sync_lock.lock().await;
+
     let mut config = services.store.get_config()?;
     let lang = config.lang.clone();
 
@@ -546,11 +610,175 @@ pub async fn sync_with_cloud(
         .ok_or_else(|| "Please sign in before syncing with Google Sheets.".to_string())?;
 
     // 1. Flush pending offline operations first
+    // Prefer BATCH_SYNC when >1 independent ops exist for the current lang, gracefully falling back
+    // to sequential legacy actions if the GAS backend returns INVALID_ACTION.
     let pending = services.store.list_pending_ops()?;
     let mut pushed_ops = 0usize;
     let mut remapped_ids: HashMap<String, String> = HashMap::new();
     let mut first_sync_err: Option<String> = None;
+    let today_for_sync = sm2::get_today_date_string();
 
+    let mut handled_via_batch = false;
+    if pending.len() > 1 && pending.len() <= 100 {
+        let mut batch_ops: Vec<gas_client::BatchSyncOp> = Vec::with_capacity(pending.len());
+        let mut local_add_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut can_batch = true;
+
+        for op in &pending {
+            let parsed: serde_json::Value =
+                serde_json::from_str(&op.payload_json).unwrap_or(serde_json::Value::Null);
+            let op_lang = parsed.get("lang").and_then(|v| v.as_str()).unwrap_or(&lang);
+            if op_lang != lang {
+                can_batch = false;
+                break;
+            }
+            match op.op_type.as_str() {
+                "ADD_WORD" => {
+                    if let Some(lid) = parsed.get("localId").and_then(|v| v.as_str()) {
+                        local_add_ids.insert(lid.to_string());
+                    }
+                    if let Ok(input) = serde_json::from_value::<AddWordInput>(
+                        parsed.get("input").cloned().unwrap_or_default(),
+                    ) {
+                        batch_ops.push(gas_client::BatchSyncOp {
+                            client_op_id: op.id.to_string(),
+                            op_type: "ADD".to_string(),
+                            payload: serde_json::json!({
+                                "word": input.word.trim(),
+                                "meaning": input.meaning.trim(),
+                                "context": input.context.trim(),
+                                "sourceUrl": input.source_url.trim(),
+                                "phonetic": input.phonetic.trim(),
+                                "partOfSpeech": input.part_of_speech.trim(),
+                            }),
+                        });
+                    }
+                }
+                "EDIT_WORD" => {
+                    if let Ok(input) = serde_json::from_value::<EditWordInput>(
+                        parsed.get("input").cloned().unwrap_or_default(),
+                    ) {
+                        if local_add_ids.contains(&input.id) {
+                            can_batch = false;
+                            break;
+                        }
+                        let mut p = serde_json::to_value(&input).unwrap_or_default();
+                        if let Some(obj) = p.as_object_mut() {
+                            obj.retain(|_, v| !v.is_null());
+                        }
+                        batch_ops.push(gas_client::BatchSyncOp {
+                            client_op_id: op.id.to_string(),
+                            op_type: "EDIT".to_string(),
+                            payload: p,
+                        });
+                    }
+                }
+                "DELETE_WORD" => {
+                    if let Some(raw_id) = parsed.get("id").and_then(|v| v.as_str()) {
+                        if local_add_ids.contains(raw_id) {
+                            can_batch = false;
+                            break;
+                        }
+                        batch_ops.push(gas_client::BatchSyncOp {
+                            client_op_id: op.id.to_string(),
+                            op_type: "DELETE".to_string(),
+                            payload: serde_json::json!({ "id": raw_id }),
+                        });
+                    }
+                }
+                "UPDATE_REVIEW" => {
+                    let raw_id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    if local_add_ids.contains(raw_id) {
+                        can_batch = false;
+                        break;
+                    }
+                    let quality = parsed.get("quality").and_then(|v| v.as_i64()).unwrap_or(4);
+                    if let Ok(sm2_res) = serde_json::from_value::<crate::models::Sm2Result>(
+                        parsed.get("sm2").cloned().unwrap_or_default(),
+                    ) {
+                        batch_ops.push(gas_client::BatchSyncOp {
+                            client_op_id: op.id.to_string(),
+                            op_type: "REVIEW".to_string(),
+                            payload: serde_json::json!({
+                                "id": raw_id,
+                                "repetition": sm2_res.repetition,
+                                "interval": sm2_res.interval,
+                                "easeFactor": sm2_res.ease_factor,
+                                "nextReviewDate": sm2_res.next_review_date,
+                                "lastReviewedAt": sm2_res.last_reviewed_at,
+                                "quality": quality,
+                            }),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if can_batch && !batch_ops.is_empty() {
+            match gas_client::batch_sync(
+                &services.http,
+                &config.gas_url,
+                &session,
+                &lang,
+                &today_for_sync,
+                &batch_ops,
+            )
+            .await
+            {
+                Ok(batch_res) => {
+                    handled_via_batch = true;
+                    let op_by_id: HashMap<String, &crate::storage::PendingOp> =
+                        pending.iter().map(|op| (op.id.to_string(), op)).collect();
+                    for item in batch_res.results {
+                        let Ok(op_id) = item.client_op_id.parse::<i64>() else {
+                            continue;
+                        };
+                        if item.ok {
+                            if let (Some(saved), Some(orig)) =
+                                (item.word, op_by_id.get(&item.client_op_id))
+                            {
+                                if orig.op_type == "ADD_WORD" {
+                                    if let Ok(parsed) =
+                                        serde_json::from_str::<serde_json::Value>(&orig.payload_json)
+                                    {
+                                        if let Some(lid) =
+                                            parsed.get("localId").and_then(|v| v.as_str())
+                                        {
+                                            let _ = services
+                                                .store
+                                                .replace_local_word(lid, &lang, &saved);
+                                        }
+                                    }
+                                }
+                            }
+                            let _ = services.store.remove_pending_op(op_id);
+                            pushed_ops += 1;
+                        } else {
+                            let formatted_err = if !item.code.is_empty() {
+                                format!("[{}] {}", item.code, item.error)
+                            } else {
+                                item.error.clone()
+                            };
+                            if gas_client::is_terminal_sync_error(&formatted_err) {
+                                let _ = services.store.remove_pending_op(op_id);
+                            } else if first_sync_err.is_none() {
+                                first_sync_err = Some(formatted_err);
+                            }
+                        }
+                    }
+                }
+                Err(err) if gas_client::is_invalid_action_error(&err) => {
+                    // Legacy GAS backend — fall back to sequential flush below
+                }
+                Err(err) => {
+                    logger::log_warn("SYNC", format!("BATCH_SYNC failed, falling back: {err}"));
+                }
+            }
+        }
+    }
+
+    if !handled_via_batch {
     for op in pending {
         let parsed: serde_json::Value =
             serde_json::from_str(&op.payload_json).unwrap_or(serde_json::Value::Null);
@@ -580,8 +808,10 @@ pub async fn sync_with_cloud(
                         Ok(saved) => {
                             if let Some(local_id) = parsed.get("localId").and_then(|v| v.as_str()) {
                                 if !local_id.is_empty() && local_id != saved.id {
-                                    remapped_ids.insert(local_id.to_string(), saved.id);
+                                    remapped_ids.insert(local_id.to_string(), saved.id.clone());
                                 }
+                                let _ =
+                                    services.store.replace_local_word(local_id, &op_lang, &saved);
                             }
                             Ok(true)
                         }
@@ -685,45 +915,82 @@ pub async fn sync_with_cloud(
             }
         }
     }
+    }
 
-    // Never replace local words while an offline change is still pending.
-    let before_fetch = services.store.word_revision();
-    if !services.store.list_pending_ops()?.is_empty() {
-        return Err(match (config.ui_lang.as_str(), first_sync_err) {
-            ("vi", Some(err)) => {
-                format!("Vẫn còn thay đổi chưa gửi được ({err}). Hãy thử đồng bộ lại.")
-            }
-            ("vi", None) => "Vẫn còn thay đổi chưa gửi được. Hãy thử đồng bộ lại.".to_string(),
-            (_, Some(err)) => {
-                format!("Local changes are still pending ({err}). Please retry sync.")
-            }
-            (_, None) => "Local changes are still pending. Please retry sync.".to_string(),
+    // Never pull/merge while an earlier pending op failed to push.
+    if let Some(err) = first_sync_err {
+        return Err(match config.ui_lang.as_str() {
+            "vi" => format!("Vẫn còn thay đổi chưa gửi được ({err}). Hãy thử đồng bộ lại."),
+            _ => format!("Local changes are still pending ({err}). Please retry sync."),
         });
     }
 
-    // 2. Pull authoritative list from Google Sheets
-    let remote_words =
-        gas_client::get_words(&services.http, &config.gas_url, &session, &lang).await?;
-    services.store.replace_words_for_lang(&lang, &remote_words, before_fetch)?;
+    // 2. Pull changes from Google Sheets — prefer incremental SYNC_DELTA with graceful fallback to GET_WORDS.
+    let mut used_delta = false;
+    match gas_client::sync_delta(
+        &services.http,
+        &config.gas_url,
+        &session,
+        &lang,
+        &config.last_sync_server_time,
+        &today_for_sync,
+    )
+    .await
+    {
+        Ok(delta) => {
+            if delta.full_sync {
+                services.store.merge_words_for_lang(&lang, &delta.upserted)?;
+            } else {
+                services
+                    .store
+                    .apply_delta_for_lang(&lang, &delta.upserted, &delta.deleted_ids)?;
+            }
+            if !delta.server_time.is_empty() {
+                config.last_sync_server_time = delta.server_time;
+            }
+            used_delta = true;
+        }
+        Err(err) if gas_client::is_invalid_action_error(&err) => {
+            // Legacy GAS backend — fall back to full GET_WORDS below
+        }
+        Err(err) => {
+            logger::log_warn("SYNC", format!("SYNC_DELTA failed, falling back to GET_WORDS: {err}"));
+        }
+    }
+
+    if !used_delta {
+        let remote_words =
+            gas_client::get_words(&services.http, &config.gas_url, &session, &lang).await?;
+        services.store.merge_words_for_lang(&lang, &remote_words)?;
+    }
 
     let now = Utc::now().timestamp();
     config.last_synced_at = now;
     services.store.save_config(&config)?;
 
+    let merged_words = services.store.list_words(&lang, false, None)?;
     let today = sm2::get_today_date_string();
-    let due_count = remote_words
+    let due_count = merged_words
         .iter()
         .filter(|w| sm2::is_word_due_on(w, &today))
         .count();
-    tray::update_tray_due_badge(&app, due_count);
+    tray::update_tray_due_badge(app, due_count);
 
     Ok(SyncResult {
-        words: remote_words,
+        words: merged_words,
         due_count,
         synced_at: now,
         pushed_ops,
         source: "cloud".to_string(),
     })
+}
+
+#[tauri::command]
+pub async fn sync_with_cloud(
+    app: AppHandle,
+    services: State<'_, AppServices>,
+) -> Result<SyncResult, String> {
+    run_sync_with_cloud(&app, services.inner()).await
 }
 
 #[tauri::command]
@@ -1122,6 +1389,365 @@ pub fn set_scanner_enabled(
 #[tauri::command]
 pub fn request_accessibility_permission() -> bool {
     scanner::request_accessibility_permission()
+}
+
+#[tauri::command]
+pub fn hide_window(app: AppHandle, label: String) {
+    tray::hide_window(&app, &label);
+}
+
+#[tauri::command]
+pub fn open_main_window(app: AppHandle) {
+    tray::hide_window(&app, tray::QUICK_CAPTURE_LABEL);
+    tray::hide_window(&app, tray::MINI_REVIEW_LABEL);
+    tray::focus_main_window(&app);
+}
+
+#[tauri::command]
+pub fn open_quick_capture(app: AppHandle, services: State<'_, AppServices>) {
+    let scanner_enabled = services
+        .store
+        .get_config()
+        .ok()
+        .map(|c| c.scanner_enabled)
+        .unwrap_or(true);
+    let captured = scanner::read_selection_with_clipboard_fallback(scanner_enabled);
+    let payload = match captured {
+        Some(sel) => serde_json::json!({
+            "word": sel.word,
+            "context": sel.context,
+            "source": "clipboard",
+        }),
+        None => serde_json::json!({
+            "word": "",
+            "context": "",
+            "source": "",
+        }),
+    };
+    tray::show_quick_capture_window(&app, payload);
+}
+
+#[tauri::command]
+pub fn open_mini_review(app: AppHandle) {
+    tray::show_mini_review_window(&app);
+}
+
+#[tauri::command]
+pub fn update_quick_capture_shortcut(
+    app: AppHandle,
+    services: State<'_, AppServices>,
+    shortcut: String,
+) -> Result<AppStateSnapshot, String> {
+    let mut config = services.store.get_config()?;
+    let previous = config.quick_capture_shortcut.clone();
+
+    match crate::register_quick_capture_shortcut(&app, &shortcut) {
+        Ok(normalized) => {
+            config.quick_capture_shortcut = normalized;
+            config.launch_at_login = system::is_launch_at_login_enabled();
+            services.store.save_config(&config)?;
+            let auth_session = services.store.get_auth_session()?;
+            let stats = services.store.get_stats(&config.lang)?;
+            Ok(AppStateSnapshot {
+                config,
+                auth_session,
+                stats,
+            })
+        }
+        Err(err) => {
+            // Restore previous working shortcut if the new one failed to register
+            if !previous.trim().is_empty() {
+                let _ = crate::register_quick_capture_shortcut(&app, &previous);
+            }
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub fn set_launch_at_login(
+    services: State<'_, AppServices>,
+    enabled: bool,
+) -> Result<AppStateSnapshot, String> {
+    let actual = system::set_launch_at_login(enabled)?;
+    let mut config = services.store.get_config()?;
+    config.launch_at_login = actual;
+    services.store.save_config(&config)?;
+    let auth_session = services.store.get_auth_session()?;
+    let stats = services.store.get_stats(&config.lang)?;
+    Ok(AppStateSnapshot {
+        config,
+        auth_session,
+        stats,
+    })
+}
+
+#[tauri::command]
+pub fn send_test_notification(services: State<'_, AppServices>) -> Result<(), String> {
+    let config = services.store.get_config()?;
+    let due_count = services.store.get_due_count(&config.lang).unwrap_or(0);
+    if due_count > 0 {
+        system::send_due_reminder_notification(&config.ui_lang, due_count)
+    } else if config.ui_lang == "en" {
+        system::send_native_notification(
+            "NoteWords",
+            "Notifications Enabled",
+            "You're all caught up! Daily reminders will appear here when words are due.",
+        )
+    } else {
+        system::send_native_notification(
+            "NoteWords",
+            "Đã bật thông báo",
+            "Hôm nay bạn đã ôn hết từ! Thông báo nhắc ôn hàng ngày sẽ hiển thị tại đây.",
+        )
+    }
+}
+
+#[tauri::command]
+pub fn get_review_analytics(
+    services: State<'_, AppServices>,
+    lang: Option<String>,
+    days: Option<usize>,
+) -> Result<ReviewAnalytics, String> {
+    let config = services.store.get_config()?;
+    let target_lang = lang.unwrap_or(config.lang);
+    services
+        .store
+        .get_review_analytics(&target_lang, days.unwrap_or(90))
+}
+
+fn csv_escape(field: &str) -> String {
+    if field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r') {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+fn parse_csv_line(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    current.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                current.push(ch);
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == ',' {
+            fields.push(current.trim().to_string());
+            current.clear();
+        } else {
+            current.push(ch);
+        }
+    }
+    fields.push(current.trim().to_string());
+    fields
+}
+
+#[tauri::command]
+pub fn export_words_data(
+    services: State<'_, AppServices>,
+    format: String,
+    lang: Option<String>,
+) -> Result<String, String> {
+    let config = services.store.get_config()?;
+    let target_lang = lang.unwrap_or(config.lang);
+    let words = services.store.list_words(&target_lang, false, None)?;
+
+    match format.trim().to_lowercase().as_str() {
+        "json" => serde_json::to_string_pretty(&words)
+            .map_err(|e| format!("Failed to serialize JSON export: {e}")),
+        "csv" => {
+            let mut out = String::from("word,meaning,phonetic,partOfSpeech,context,nextReviewDate\n");
+            for w in words {
+                out.push_str(&format!(
+                    "{},{},{},{},{},{}\n",
+                    csv_escape(&w.word),
+                    csv_escape(&w.meaning),
+                    csv_escape(&w.phonetic),
+                    csv_escape(&w.part_of_speech),
+                    csv_escape(&w.context),
+                    csv_escape(&w.next_review_date),
+                ));
+            }
+            Ok(out)
+        }
+        "anki" | "tsv" => {
+            let mut out = String::new();
+            for w in words {
+                let clean = |s: &str| s.replace(['\t', '\r', '\n'], " ");
+                out.push_str(&format!(
+                    "{}\t{}\t{}\t{}\t{}\n",
+                    clean(&w.word),
+                    clean(&w.meaning),
+                    clean(&w.phonetic),
+                    clean(&w.context),
+                    clean(&w.part_of_speech),
+                ));
+            }
+            Ok(out)
+        }
+        other => Err(format!("Unsupported export format: {other}")),
+    }
+}
+
+#[tauri::command]
+pub fn import_words_data(
+    app: AppHandle,
+    services: State<'_, AppServices>,
+    format: String,
+    content: String,
+    lang: Option<String>,
+) -> Result<ImportResult, String> {
+    let config = services.store.get_config()?;
+    let target_lang = lang.unwrap_or(config.lang);
+    let session = services.store.get_auth_session()?;
+    let has_cloud = !config.gas_url.trim().is_empty() && session.is_some();
+    let owner_email = session.as_ref().map(|s| s.email.clone()).unwrap_or_default();
+
+    let mut parsed_items: Vec<AddWordInput> = Vec::new();
+    match format.trim().to_lowercase().as_str() {
+        "json" => {
+            let arr: Vec<serde_json::Value> = serde_json::from_str(&content)
+                .map_err(|e| format!("Invalid JSON import file: {e}"))?;
+            for item in arr {
+                let word = item
+                    .get("word")
+                    .and_then(|v| v.as_str())
+                    .map(clean_word_text)
+                    .unwrap_or_default();
+                if word.is_empty() {
+                    continue;
+                }
+                parsed_items.push(AddWordInput {
+                    word,
+                    meaning: item.get("meaning").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+                    context: item.get("context").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+                    source_url: "import".to_string(),
+                    phonetic: item.get("phonetic").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+                    part_of_speech: item.get("partOfSpeech").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+                    lang: Some(target_lang.clone()),
+                });
+            }
+        }
+        "csv" => {
+            for (idx, line) in content.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let cols = parse_csv_line(trimmed);
+                if idx == 0 && cols.first().map(|s| s.eq_ignore_ascii_case("word")).unwrap_or(false) {
+                    continue;
+                }
+                let word = cols.first().map(|s| clean_word_text(s)).unwrap_or_default();
+                if word.is_empty() {
+                    continue;
+                }
+                parsed_items.push(AddWordInput {
+                    word,
+                    meaning: cols.get(1).cloned().unwrap_or_default(),
+                    phonetic: cols.get(2).cloned().unwrap_or_default(),
+                    part_of_speech: cols.get(3).cloned().unwrap_or_default(),
+                    context: cols.get(4).cloned().unwrap_or_default(),
+                    source_url: "import".to_string(),
+                    lang: Some(target_lang.clone()),
+                });
+            }
+        }
+        "anki" | "tsv" => {
+            for (idx, line) in content.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let cols: Vec<&str> = line.split('\t').collect();
+                if idx == 0 && cols.first().map(|s| s.trim().eq_ignore_ascii_case("word")).unwrap_or(false) {
+                    continue;
+                }
+                let word = cols.first().map(|s| clean_word_text(s)).unwrap_or_default();
+                if word.is_empty() {
+                    continue;
+                }
+                parsed_items.push(AddWordInput {
+                    word,
+                    meaning: cols.get(1).map(|s| s.trim().to_string()).unwrap_or_default(),
+                    phonetic: cols.get(2).map(|s| s.trim().to_string()).unwrap_or_default(),
+                    context: cols.get(3).map(|s| s.trim().to_string()).unwrap_or_default(),
+                    part_of_speech: cols.get(4).map(|s| s.trim().to_string()).unwrap_or_default(),
+                    source_url: "import".to_string(),
+                    lang: Some(target_lang.clone()),
+                });
+            }
+        }
+        other => return Err(format!("Unsupported import format: {other}")),
+    }
+
+    let total_parsed = parsed_items.len();
+    let mut imported_count = 0usize;
+    let mut skipped_count = 0usize;
+    let today = sm2::get_today_date_string();
+
+    for input in parsed_items {
+        if services
+            .store
+            .find_word_by_text(&target_lang, &input.word)?
+            .is_some()
+        {
+            skipped_count += 1;
+            continue;
+        }
+        let local_id = uuid::Uuid::new_v4().to_string();
+        let word = Word {
+            id: local_id.clone(),
+            word: input.word.clone(),
+            meaning: input.meaning.clone(),
+            context: input.context.clone(),
+            source_url: "import".to_string(),
+            created_at: Utc::now().to_rfc3339(),
+            repetition: 0,
+            interval: 0,
+            ease_factor: 2.5,
+            next_review_date: today.clone(),
+            last_reviewed_at: String::new(),
+            phonetic: input.phonetic.clone(),
+            owner_email: owner_email.clone(),
+            part_of_speech: input.part_of_speech.clone(),
+        };
+        services.store.upsert_word(&target_lang, &word)?;
+        if has_cloud {
+            let payload = serde_json::json!({
+                "lang": target_lang,
+                "localId": local_id,
+                "input": input,
+            });
+            let _ = services
+                .store
+                .enqueue_pending_op("ADD_WORD", &local_id, &payload.to_string());
+        }
+        imported_count += 1;
+    }
+
+    if imported_count > 0 {
+        refresh_tray(&app, &services.store, &target_lang);
+        let _ = app.emit("notewords:words-changed", ());
+    }
+
+    Ok(ImportResult {
+        imported_count,
+        skipped_count,
+        total_parsed,
+    })
 }
 
 #[cfg(test)]

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Bell,
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -11,18 +13,65 @@ import {
   Keyboard,
   Loader2,
   LogOut,
+  Power,
   RefreshCw,
   RotateCcw,
   ScanText,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   X,
 } from 'lucide-react';
 import GoogleSignInButton from './GoogleSignInButton';
 import { api } from '../utils/tauriApi';
 import { getT } from '../utils/i18n';
 import { getGasUrlValidationMessage } from '../utils/gasUrl';
+
+const DEFAULT_SHORTCUT = 'CmdOrCtrl+Shift+N';
+
+function formatShortcutDisplay(raw) {
+  if (!raw) return '⌘⇧N';
+  return String(raw)
+    .split('+')
+    .map((part) => {
+      const p = part.trim();
+      const lower = p.toLowerCase();
+      if (lower === 'cmdorctrl' || lower === 'super' || lower === 'command' || lower === 'cmd') return '⌘';
+      if (lower === 'shift') return '⇧';
+      if (lower === 'alt' || lower === 'option') return '⌥';
+      if (lower === 'control' || lower === 'ctrl') return '⌃';
+      if (lower === 'space') return 'Space';
+      return p.length === 1 ? p.toUpperCase() : p;
+    })
+    .join('');
+}
+
+function eventToTauriShortcut(e) {
+  const mods = [];
+  if (e.metaKey) mods.push('CmdOrCtrl');
+  if (e.ctrlKey) mods.push('Control');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+
+  const ignoreKeys = new Set(['Meta', 'Control', 'Alt', 'Shift', 'CapsLock', 'Tab', 'Escape']);
+  if (ignoreKeys.has(e.key)) return null;
+
+  let keyPart = '';
+  if (e.code === 'Space') {
+    keyPart = 'Space';
+  } else if (/^Key[A-Z]$/.test(e.code)) {
+    keyPart = e.code.slice(3);
+  } else if (/^Digit[0-9]$/.test(e.code)) {
+    keyPart = e.code.slice(5);
+  } else if (/^F([1-9]|1[0-2])$/.test(e.code)) {
+    keyPart = e.code;
+  } else {
+    return null;
+  }
+
+  return { mods, shortcut: [...mods, keyPart].join('+') };
+}
 
 function InlineErrorBanner({ message, onDismiss, dismissAria }) {
   if (!message) return null;
@@ -62,6 +111,7 @@ export default function SettingsView({
   const t = getT(uiLang).settings;
   const authT = getT(uiLang).auth;
   const scannerT = getT(uiLang).scanner;
+  const autoT = getT(uiLang).automation;
   const reviewT = getT(uiLang).review;
   const toasts = getT(uiLang).toasts;
 
@@ -104,6 +154,12 @@ export default function SettingsView({
   const [scannerRechecking, setScannerRechecking] = useState(false);
   const [scannerUpdating, setScannerUpdating] = useState(false);
   const [copiedRedirect, setCopiedRedirect] = useState(false);
+  const [recordingShortcut, setRecordingShortcut] = useState(false);
+  const [shortcutUpdating, setShortcutUpdating] = useState(false);
+  const [automationError, setAutomationError] = useState('');
+  const [launchUpdating, setLaunchUpdating] = useState(false);
+  const [reminderUpdating, setReminderUpdating] = useState(false);
+  const [testingNotif, setTestingNotif] = useState(false);
 
   const gasUrlInputRef = useRef(null);
   const copyTimerRef = useRef(null);
@@ -269,6 +325,90 @@ export default function SettingsView({
       await api.requestAccessibilityPermission();
     } catch (err) {
       setScannerError(String(err));
+    }
+  };
+
+  const applyShortcutChange = useCallback(
+    async (shortcutStr) => {
+      setShortcutUpdating(true);
+      setAutomationError('');
+      try {
+        const next = await api.updateQuickCaptureShortcut(shortcutStr);
+        onStateUpdated(next);
+        onToast?.(autoT.shortcutSavedToast(formatShortcutDisplay(shortcutStr)));
+      } catch (err) {
+        setAutomationError(String(err));
+      } finally {
+        setShortcutUpdating(false);
+        setRecordingShortcut(false);
+      }
+    },
+    [autoT, onStateUpdated, onToast]
+  );
+
+  useEffect(() => {
+    if (!recordingShortcut) return;
+    const onKeyDown = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setRecordingShortcut(false);
+        return;
+      }
+      const parsed = eventToTauriShortcut(e);
+      if (!parsed) return;
+      if (parsed.mods.length === 0) {
+        setAutomationError(autoT.shortcutNeedsModifier);
+        return;
+      }
+      applyShortcutChange(parsed.shortcut);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [applyShortcutChange, autoT.shortcutNeedsModifier, recordingShortcut]);
+
+  const handleToggleLaunchAtLogin = async () => {
+    const nextEnabled = !Boolean(config.launchAtLogin);
+    setLaunchUpdating(true);
+    setAutomationError('');
+    try {
+      const next = await api.setLaunchAtLogin(nextEnabled);
+      onStateUpdated(next);
+      onToast?.(nextEnabled ? autoT.launchAtLoginOnToast : autoT.launchAtLoginOffToast);
+    } catch (err) {
+      setAutomationError(String(err));
+    } finally {
+      setLaunchUpdating(false);
+    }
+  };
+
+  const handleUpdateReminder = async (patch) => {
+    setReminderUpdating(true);
+    setAutomationError('');
+    try {
+      const next = await api.saveConfig({
+        ...config,
+        ...patch,
+      });
+      onStateUpdated(next);
+      onToast?.(t.preferenceSavedToast);
+    } catch (err) {
+      setAutomationError(String(err));
+    } finally {
+      setReminderUpdating(false);
+    }
+  };
+
+  const handleTestNotification = async () => {
+    setTestingNotif(true);
+    setAutomationError('');
+    try {
+      await api.sendTestNotification();
+      onToast?.(autoT.testNotificationSent);
+    } catch (err) {
+      setAutomationError(String(err));
+    } finally {
+      setTestingNotif(false);
     }
   };
 
@@ -1156,6 +1296,179 @@ export default function SettingsView({
                 </div>
               </div>
             )}
+        </section>
+
+        {/* 3b. Quick Capture Shortcut, Launch at Login & Daily Reminders */}
+        <section className="rounded-2xl border border-stone-200 bg-white p-5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-blue-700" aria-hidden="true" />
+                <h2 className="text-sm font-bold text-stone-900">{autoT.title}</h2>
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-stone-600">{autoT.desc}</p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => api.openQuickCapture().catch(() => {})}
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-stone-700 hover:bg-stone-50 ${focusBtnClass}`}
+              >
+                <Sparkles className="h-3 w-3 text-blue-700" aria-hidden="true" />
+                <span>{autoT.tryQuickCapture}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => api.openMiniReview().catch(() => {})}
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-stone-700 hover:bg-stone-50 ${focusBtnClass}`}
+              >
+                <BookOpen className="h-3 w-3 text-blue-700" aria-hidden="true" />
+                <span>{autoT.tryMiniReview}</span>
+              </button>
+            </div>
+          </div>
+
+          <InlineErrorBanner
+            message={automationError}
+            onDismiss={() => setAutomationError('')}
+            dismissAria={t.dismissErrorAria}
+          />
+
+          <div className="mt-4 divide-y divide-stone-100">
+            {/* Global Quick Capture Shortcut */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-stone-800">{autoT.shortcutLabel}</p>
+                <p className="mt-0.5 text-[11px] text-stone-600">{autoT.shortcutHint}</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <kbd className="rounded-lg border border-stone-300 bg-[var(--nw-bg)] px-2.5 py-1 font-mono text-xs font-bold text-stone-900">
+                  {recordingShortcut
+                    ? autoT.recordingPrompt
+                    : formatShortcutDisplay(config.quickCaptureShortcut || DEFAULT_SHORTCUT)}
+                </kbd>
+                <button
+                  type="button"
+                  disabled={shortcutUpdating}
+                  onClick={() => {
+                    setAutomationError('');
+                    setRecordingShortcut((v) => !v);
+                  }}
+                  className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50 ${focusBtnClass} ${
+                    recordingShortcut
+                      ? 'border-blue-300 bg-blue-50 text-blue-800'
+                      : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
+                  }`}
+                >
+                  {recordingShortcut ? autoT.cancelRecord : autoT.recordBtn}
+                </button>
+                {(config.quickCaptureShortcut || DEFAULT_SHORTCUT) !== DEFAULT_SHORTCUT && (
+                  <button
+                    type="button"
+                    disabled={shortcutUpdating}
+                    onClick={() => applyShortcutChange(DEFAULT_SHORTCUT)}
+                    className={`cursor-pointer rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-600 hover:bg-stone-50 disabled:opacity-50 ${focusBtnClass}`}
+                  >
+                    {autoT.resetDefault}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Launch at Login */}
+            <div className="flex items-center justify-between gap-3 py-3.5">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <Power className="mt-0.5 h-4 w-4 shrink-0 text-stone-500" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-stone-800">{autoT.launchAtLoginLabel}</p>
+                  <p className="mt-0.5 text-[11px] text-stone-600">{autoT.launchAtLoginDesc}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(config.launchAtLogin)}
+                aria-label={autoT.launchAtLoginLabel}
+                disabled={launchUpdating}
+                onClick={handleToggleLaunchAtLogin}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-60 ${focusBtnClass} ${
+                  config.launchAtLogin ? 'bg-blue-700' : 'bg-stone-300'
+                }`}
+              >
+                <span
+                  className={`nw-switch-thumb inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                    config.launchAtLogin ? 'translate-x-5.5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Daily Review Reminder */}
+            <div className="pt-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <Bell className="mt-0.5 h-4 w-4 shrink-0 text-stone-500" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-stone-800">{autoT.reminderLabel}</p>
+                    <p className="mt-0.5 text-[11px] text-stone-600">{autoT.reminderDesc}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(config.dailyReminderEnabled)}
+                  aria-label={autoT.reminderLabel}
+                  disabled={reminderUpdating}
+                  onClick={() =>
+                    handleUpdateReminder({
+                      dailyReminderEnabled: !Boolean(config.dailyReminderEnabled),
+                    })
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-60 ${focusBtnClass} ${
+                    config.dailyReminderEnabled ? 'bg-blue-700' : 'bg-stone-300'
+                  }`}
+                >
+                  <span
+                    className={`nw-switch-thumb inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                      config.dailyReminderEnabled ? 'translate-x-5.5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2.5 pl-6">
+                <label
+                  htmlFor="settings-reminder-time"
+                  className="text-[11px] font-semibold text-stone-700"
+                >
+                  {autoT.reminderTimeLabel}
+                </label>
+                <input
+                  id="settings-reminder-time"
+                  type="time"
+                  value={config.dailyReminderTime || '20:00'}
+                  disabled={reminderUpdating}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      handleUpdateReminder({ dailyReminderTime: e.target.value });
+                    }
+                  }}
+                  className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 font-mono text-xs font-semibold text-stone-900 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none disabled:opacity-60"
+                />
+                <button
+                  type="button"
+                  disabled={testingNotif}
+                  onClick={handleTestNotification}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-50 ${focusBtnClass}`}
+                >
+                  {testingNotif && (
+                    <Loader2 className="h-3 w-3 motion-safe:animate-spin" aria-hidden="true" />
+                  )}
+                  <span>{autoT.testNotificationBtn}</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </section>
       </div>
 

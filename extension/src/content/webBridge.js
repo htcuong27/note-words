@@ -124,6 +124,18 @@ export function createWebBridge() {
   // Proactively announce extension UI language in case the Web App mounted before document_idle
   publishCurrentUiLangState();
 
+  // Forward inline SM-2 review updates from Extension Popup -> Web App
+  if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+    chrome.runtime.onMessage.addListener((message) => {
+      if (message && message.type === 'EXT_REVIEW_UPDATED') {
+        postToWeb('EXT_REVIEW_UPDATED', {
+          payload: message.payload || {},
+        });
+      }
+      return false;
+    });
+  }
+
   return {
     notifyUiLangChanged(uiLang, updatedAt) {
       const ts = Number(updatedAt) || Date.now();

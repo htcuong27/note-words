@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDownUp,
   Check,
+  Download,
   Loader2,
   Pencil,
   RefreshCw,
@@ -8,10 +10,14 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Upload,
   Volume2,
   X,
 } from 'lucide-react';
-import PhoneticBadge from './PhoneticBadge';
+import PhoneticBadge, {
+  getCachedPhoneticIpa,
+  primePhoneticCache,
+} from './PhoneticBadge';
 import { api } from '../utils/tauriApi';
 import { getT } from '../utils/i18n';
 
@@ -160,6 +166,7 @@ export default function VocabularyView({
   onToast,
 }) {
   const t = getT(uiLang).list;
+  const ieT = getT(uiLang).importExport;
   const toasts = getT(uiLang).toasts;
 
   const [search, setSearch] = useState('');
@@ -191,6 +198,81 @@ export default function VocabularyView({
   // Confirm delete state
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [backfilling, setBackfilling] = useState(false);
+
+  // Batch phonetic analysis & Import/Export modal state
+  const [, setPhoneticBatchTick] = useState(0);
+  const [ioModalOpen, setIoModalOpen] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    const uncached = [];
+    for (const w of visibleWords) {
+      const ipa = String(w?.phonetic || '').trim();
+      if (ipa && !getCachedPhoneticIpa(ipa)) {
+        uncached.push(ipa);
+      }
+    }
+    if (uncached.length === 0) return;
+    let cancelled = false;
+    api
+      .analyzePhoneticsBatch(uncached)
+      .then((batch) => {
+        if (!cancelled && batch) {
+          primePhoneticCache(batch);
+          setPhoneticBatchTick((n) => n + 1);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [visibleWords]);
+
+  const handleExport = async (format) => {
+    try {
+      const content = await api.exportWordsData(format, lang);
+      const ext = format === 'anki' ? 'tsv' : format;
+      const mime =
+        format === 'json'
+          ? 'application/json;charset=utf-8'
+          : format === 'csv'
+            ? 'text/csv;charset=utf-8'
+            : 'text/tab-separated-values;charset=utf-8';
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `notewords-${lang.toLowerCase()}-${getTodayDateString()}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      onToast?.(ieT.exportSuccess(ext));
+    } catch (err) {
+      onToast?.(String(err), 'error');
+    }
+  };
+
+  const handleImportFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const ext = file.name.split('.').pop()?.toLowerCase() || 'csv';
+    const format = ext === 'json' ? 'json' : ext === 'tsv' ? 'anki' : 'csv';
+    setImporting(true);
+    try {
+      const text = await file.text();
+      const res = await api.importWordsData(format, text, lang);
+      onToast?.(ieT.importSuccess(res.importedCount, res.skippedCount));
+      setIoModalOpen(false);
+      onMutated?.();
+    } catch (err) {
+      onToast?.(String(err), 'error');
+    } finally {
+      setImporting(false);
+    }
+  };
 
   const handleCancelDelete = useCallback(() => {
     setConfirmDeleteId(null);
@@ -388,6 +470,15 @@ export default function VocabularyView({
             {t.refresh}
           </button>
 
+          <button
+            type="button"
+            onClick={() => setIoModalOpen(true)}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-stone-700 shadow-2xs hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-blue-700"
+          >
+            <ArrowDownUp className="h-3.5 w-3.5 text-stone-600" aria-hidden="true" />
+            <span>{ieT.btnLabel}</span>
+          </button>
+
           {isCloudConnected && (
             <button
               type="button"
@@ -410,6 +501,91 @@ export default function VocabularyView({
       <div className="flex items-center justify-between text-xs font-medium text-stone-500 nw-tabular">
         <span>{t.countLabel(words.length, totalCount)}</span>
       </div>
+
+      {ioModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 p-4 backdrop-blur-xs"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setIoModalOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-5 shadow-xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="nw-headword text-base font-bold text-stone-900">{ieT.title}</h2>
+              <button
+                type="button"
+                onClick={() => setIoModalOpen(false)}
+                aria-label={ieT.closeAria}
+                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              <div className="rounded-xl border border-stone-200 bg-[var(--nw-bg)] p-3.5">
+                <p className="text-xs font-bold text-stone-800">{ieT.exportTitle}</p>
+                <p className="mt-1 text-[11px] text-stone-600">{ieT.exportDesc}</p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleExport('json')}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                  >
+                    <Download className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                    <span>{ieT.exportJson}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExport('csv')}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                  >
+                    <Download className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                    <span>{ieT.exportCsv}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExport('anki')}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                  >
+                    <Download className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                    <span>{ieT.exportAnki}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-stone-200 bg-[var(--nw-bg)] p-3.5">
+                <p className="text-xs font-bold text-stone-800">{ieT.importTitle}</p>
+                <p className="mt-1 text-[11px] text-stone-600">{ieT.importDesc}</p>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,.csv,.tsv,text/csv,text/tab-separated-values,application/json"
+                  onChange={handleImportFile}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={importing}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+                >
+                  {importing ? (
+                    <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{importing ? ieT.importing : ieT.selectFileBtn}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Table */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-xs">

@@ -1,15 +1,30 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { ExternalLink, Palette, RotateCw, Sparkles, Volume2 } from 'lucide-react';
+import {
+  ExternalLink,
+  Headphones,
+  Palette,
+  Pencil,
+  RotateCw,
+  Sparkles,
+  Volume2,
+} from 'lucide-react';
 import ColoredContext from './ColoredContext';
 import PartOfSpeechBadge from './PartOfSpeechBadge';
 import PhoneticBadge from './PhoneticBadge';
+import MaskedContext from './wordFill/MaskedContext';
 import { getTranslations } from '../utils/i18n';
 import {
   getShowSentenceStructure,
   setShowSentenceStructure,
 } from '../utils/sentenceStructure';
-import { isSpeechSupported, speakWord, stopSpeaking } from '../utils/speech';
+import {
+  isSpeechSupported,
+  speakContext,
+  speakWord,
+  stopSpeaking,
+} from '../utils/speech';
 import { escapeRegExp } from '../utils/text';
+import { STUDY_MODES } from '../utils/wordFill';
 
 /**
  * Highlight occurrences of `word` inside `context` (case-insensitive).
@@ -61,15 +76,17 @@ export default function Flashcard({
   onFlip,
   lang = 'English',
   uiLang = 'vi',
+  studyMode = STUDY_MODES.STANDARD,
+  onQuickEdit,
 }) {
-  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [speakingKind, setSpeakingKind] = useState(''); // '' | 'word' | 'slow' | 'context'
   const [showStructure, setShowStructure] = useState(() =>
     getShowSentenceStructure()
   );
 
   useEffect(() => {
     return () => {
-      setIsSpeaking(false);
+      setSpeakingKind('');
       stopSpeaking();
     };
   }, [card?.id]);
@@ -82,19 +99,40 @@ export default function Flashcard({
     String(lang || 'English').trim().toLowerCase() === 'english' ||
     String(lang || '').trim().toLowerCase() === 'en';
   const canToggleStructure = isEnglish && Boolean(card.context);
+  const isReverse = studyMode === STUDY_MODES.REVERSE;
+  const isListening = studyMode === STUDY_MODES.LISTENING;
+  const hideWordOnFront = isReverse || isListening;
 
   const handleToggleStructure = (e) => {
     e.stopPropagation();
     setShowStructure((prev) => setShowSentenceStructure(!prev));
   };
 
-  const handleSpeak = (e) => {
+  const handleSpeak = (e, rate = 0.95) => {
     e.stopPropagation();
+    const kind = rate < 0.85 ? 'slow' : 'word';
     speakWord(card.word, lang, {
-      onStart: () => setIsSpeaking(true),
-      onEnd: () => setIsSpeaking(false),
-      onError: () => setIsSpeaking(false),
+      rate,
+      onStart: () => setSpeakingKind(kind),
+      onEnd: () => setSpeakingKind(''),
+      onError: () => setSpeakingKind(''),
     });
+  };
+
+  const handleSpeakContext = (e) => {
+    e.stopPropagation();
+    if (!card.context) return;
+    speakContext(card.context, lang, {
+      rate: 0.92,
+      onStart: () => setSpeakingKind('context'),
+      onEnd: () => setSpeakingKind(''),
+      onError: () => setSpeakingKind(''),
+    });
+  };
+
+  const handleQuickEditClick = (e) => {
+    e.stopPropagation();
+    onQuickEdit?.();
   };
 
   const handleCardSurfaceClick = (e) => {
@@ -124,11 +162,19 @@ export default function Flashcard({
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-stone-600">
             <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 font-semibold text-amber-900 ring-1 ring-inset ring-amber-200/80">
-              <Sparkles className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
-              {t.frontBadge}
+              {isListening ? (
+                <Headphones className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+              )}
+              {isListening
+                ? t.listeningFrontBadge
+                : isReverse
+                  ? t.reverseFrontBadge
+                  : t.frontBadge}
             </span>
             <div className="flex items-center gap-2">
-              {canToggleStructure && (
+              {canToggleStructure && !hideWordOnFront && (
                 <button
                   type="button"
                   tabIndex={isFlipped ? -1 : 0}
@@ -145,6 +191,18 @@ export default function Flashcard({
                   <span>{t.structureToggleLabel}</span>
                 </button>
               )}
+              {onQuickEdit && (
+                <button
+                  type="button"
+                  tabIndex={isFlipped ? -1 : 0}
+                  onClick={handleQuickEditClick}
+                  aria-label={t.editCardAria}
+                  title={t.editCardAria}
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-stone-200 bg-stone-50 text-stone-600 transition-colors hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800 focus-visible:outline-2 focus-visible:outline-blue-700"
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
               <span className="nw-tabular text-stone-600">
                 {uiLang === 'en'
                   ? `Reviewed ${card.repetition ?? 0}×`
@@ -154,56 +212,172 @@ export default function Flashcard({
           </div>
 
           <div className="my-auto py-6 text-center">
-            <div className="inline-flex items-center justify-center gap-2.5">
-              <h2 className="nw-headword text-3xl font-bold text-stone-900 sm:text-4xl">
-                {card.word}
-              </h2>
-              {speechAvailable && (
-                <button
-                  type="button"
-                  tabIndex={isFlipped ? -1 : 0}
-                  onClick={handleSpeak}
-                  aria-label={t.pronounceAria(card.word)}
-                  title={t.pronounceTitle}
-                  className={`inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
-                    isSpeaking
-                      ? 'border-blue-600 bg-blue-700 text-white shadow-xs'
-                      : 'border-stone-200 bg-[#FAF8F4] text-blue-700 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800'
-                  }`}
-                >
-                  <Volume2 className="h-4.5 w-4.5" aria-hidden="true" />
-                </button>
-              )}
-            </div>
-            <div className="mt-2 flex min-h-[24px] flex-wrap items-center justify-center gap-2">
-              <PartOfSpeechBadge
-                partOfSpeech={card.partOfSpeech}
-                uiLang={uiLang}
-                size="md"
-              />
-              <PhoneticBadge
-                word={card.word}
-                phonetic={card.phonetic}
-                lang={lang}
-                uiLang={uiLang}
-                size="lg"
-              />
-            </div>
-            <p className="mx-auto mt-4 max-w-xl text-base leading-relaxed text-stone-700 sm:text-lg">
-              {showStructure && canToggleStructure ? (
-                <ColoredContext
-                  context={card.context}
-                  word={card.word}
-                  uiLang={uiLang}
-                  showStructure
-                  showLegend
-                />
-              ) : (
-                <>
-                  “<HighlightedContext context={card.context} word={card.word} uiLang={uiLang} />”
-                </>
-              )}
-            </p>
+            {isListening ? (
+              <>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  {speechAvailable && (
+                    <>
+                      <button
+                        type="button"
+                        tabIndex={isFlipped ? -1 : 0}
+                        onClick={(e) => handleSpeak(e, 0.95)}
+                        aria-label={t.pronounceAria(card.word)}
+                        title={t.pronounceTitle}
+                        className={`inline-flex cursor-pointer items-center gap-2 rounded-full border px-5 py-2.5 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+                          speakingKind === 'word'
+                            ? 'border-blue-600 bg-blue-700 text-white shadow-xs'
+                            : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                        }`}
+                      >
+                        <Volume2 className="h-5 w-5" aria-hidden="true" />
+                        <span>{t.listeningReplayBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        tabIndex={isFlipped ? -1 : 0}
+                        onClick={(e) => handleSpeak(e, 0.7)}
+                        aria-label={t.slowPronounceAria(card.word)}
+                        title={t.slowPronounceTitle}
+                        className={`inline-flex h-10 cursor-pointer items-center justify-center rounded-full border px-3 font-mono text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+                          speakingKind === 'slow'
+                            ? 'border-blue-600 bg-blue-700 text-white'
+                            : 'border-stone-200 bg-[#FAF8F4] text-stone-700 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800'
+                        }`}
+                      >
+                        0.7×
+                      </button>
+                    </>
+                  )}
+                </div>
+                <p className="mt-2.5 text-xs font-medium text-stone-500">
+                  {t.listeningPrompt}
+                </p>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <PartOfSpeechBadge
+                    partOfSpeech={card.partOfSpeech}
+                    uiLang={uiLang}
+                    size="md"
+                  />
+                  <h2 className="text-2xl font-bold text-stone-900 sm:text-3xl">
+                    {card.meaning || (
+                      <span className="italic text-stone-600">{t.noMeaning}</span>
+                    )}
+                  </h2>
+                </div>
+                {card.context && (
+                  <p className="mx-auto mt-4 max-w-xl text-base leading-relaxed text-stone-700 sm:text-lg">
+                    “<MaskedContext context={card.context} word={card.word} />”
+                  </p>
+                )}
+              </>
+            ) : isReverse ? (
+              <>
+                <div className="mb-2 flex justify-center">
+                  <PartOfSpeechBadge
+                    partOfSpeech={card.partOfSpeech}
+                    uiLang={uiLang}
+                    size="md"
+                  />
+                </div>
+                <h2 className="text-2xl font-bold text-stone-900 sm:text-3xl">
+                  {card.meaning || (
+                    <span className="italic text-stone-600">{t.noMeaning}</span>
+                  )}
+                </h2>
+                {card.context && (
+                  <p className="mx-auto mt-4 max-w-xl text-base leading-relaxed text-stone-700 sm:text-lg">
+                    “<MaskedContext context={card.context} word={card.word} />”
+                  </p>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="inline-flex flex-wrap items-center justify-center gap-2">
+                  <h2 className="nw-headword text-3xl font-bold text-stone-900 sm:text-4xl">
+                    {card.word}
+                  </h2>
+                  {speechAvailable && (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        tabIndex={isFlipped ? -1 : 0}
+                        onClick={(e) => handleSpeak(e, 0.95)}
+                        aria-label={t.pronounceAria(card.word)}
+                        title={t.pronounceTitle}
+                        className={`inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+                          speakingKind === 'word'
+                            ? 'border-blue-600 bg-blue-700 text-white shadow-xs'
+                            : 'border-stone-200 bg-[#FAF8F4] text-blue-700 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800'
+                        }`}
+                      >
+                        <Volume2 className="h-4.5 w-4.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        tabIndex={isFlipped ? -1 : 0}
+                        onClick={(e) => handleSpeak(e, 0.7)}
+                        aria-label={t.slowPronounceAria(card.word)}
+                        title={t.slowPronounceTitle}
+                        className={`inline-flex h-8 cursor-pointer items-center justify-center rounded-full border px-2 font-mono text-[11px] font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+                          speakingKind === 'slow'
+                            ? 'border-blue-600 bg-blue-700 text-white'
+                            : 'border-stone-200 bg-[#FAF8F4] text-stone-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800'
+                        }`}
+                      >
+                        0.7×
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="mt-2 flex min-h-[24px] flex-wrap items-center justify-center gap-2">
+                  <PartOfSpeechBadge
+                    partOfSpeech={card.partOfSpeech}
+                    uiLang={uiLang}
+                    size="md"
+                  />
+                  <PhoneticBadge
+                    word={card.word}
+                    phonetic={card.phonetic}
+                    lang={lang}
+                    uiLang={uiLang}
+                    size="lg"
+                  />
+                </div>
+                <p className="mx-auto mt-4 max-w-xl text-base leading-relaxed text-stone-700 sm:text-lg">
+                  {showStructure && canToggleStructure ? (
+                    <ColoredContext
+                      context={card.context}
+                      word={card.word}
+                      uiLang={uiLang}
+                      showStructure
+                      showLegend
+                    />
+                  ) : (
+                    <>
+                      “<HighlightedContext context={card.context} word={card.word} uiLang={uiLang} />”
+                    </>
+                  )}
+                </p>
+                {speechAvailable && card.context && (
+                  <div className="mt-2.5 flex justify-center">
+                    <button
+                      type="button"
+                      tabIndex={isFlipped ? -1 : 0}
+                      onClick={handleSpeakContext}
+                      aria-label={t.speakContextAria}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                        speakingKind === 'context'
+                          ? 'border-blue-600 bg-blue-700 text-white'
+                          : 'border-stone-200 bg-[#FAF8F4] text-stone-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800'
+                      }`}
+                    >
+                      <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t.speakContextBtn}</span>
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
           </div>
 
           <div className="flex justify-center">
@@ -235,7 +409,7 @@ export default function Flashcard({
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-stone-600">
             <span className="inline-flex items-center gap-1 rounded-full bg-blue-700 px-2.5 py-1 font-semibold text-white">
-              {t.backBadge}
+              {hideWordOnFront ? t.reverseBackBadge : t.backBadge}
             </span>
             <div className="flex items-center gap-2">
               {canToggleStructure && (
@@ -255,6 +429,18 @@ export default function Flashcard({
                   <span>{t.structureToggleLabel}</span>
                 </button>
               )}
+              {onQuickEdit && (
+                <button
+                  type="button"
+                  tabIndex={!isFlipped ? -1 : 0}
+                  onClick={handleQuickEditClick}
+                  aria-label={t.editCardAria}
+                  title={t.editCardAria}
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-stone-200 bg-white text-stone-600 transition-colors hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800 focus-visible:outline-2 focus-visible:outline-blue-700"
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
               <span className="nw-tabular">
                 {uiLang === 'en'
                   ? `Interval: ${card.interval ?? 0}d · Next: ${card.nextReviewDate || t.today}`
@@ -264,25 +450,47 @@ export default function Flashcard({
           </div>
 
           <div className="my-auto py-4 text-center">
-            <div className="inline-flex items-center justify-center gap-2">
-              <p className="nw-headword text-base font-bold tracking-tight text-blue-800">
+            <div className="inline-flex flex-wrap items-center justify-center gap-2">
+              <p
+                className={`nw-headword font-bold tracking-tight ${
+                  hideWordOnFront
+                    ? 'text-3xl text-stone-900 sm:text-4xl'
+                    : 'text-base text-blue-800'
+                }`}
+              >
                 {card.word}
               </p>
               {speechAvailable && (
-                <button
-                  type="button"
-                  tabIndex={!isFlipped ? -1 : 0}
-                  onClick={handleSpeak}
-                  aria-label={t.pronounceAria(card.word)}
-                  title={t.pronounceTitle}
-                  className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
-                    isSpeaking
-                      ? 'border-blue-600 bg-blue-700 text-white shadow-xs'
-                      : 'border-stone-200 bg-white text-blue-700 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800'
-                  }`}
-                >
-                  <Volume2 className="h-4 w-4" aria-hidden="true" />
-                </button>
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    tabIndex={!isFlipped ? -1 : 0}
+                    onClick={(e) => handleSpeak(e, 0.95)}
+                    aria-label={t.pronounceAria(card.word)}
+                    title={t.pronounceTitle}
+                    className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+                      speakingKind === 'word'
+                        ? 'border-blue-600 bg-blue-700 text-white shadow-xs'
+                        : 'border-stone-200 bg-white text-blue-700 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800'
+                    }`}
+                  >
+                    <Volume2 className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={!isFlipped ? -1 : 0}
+                    onClick={(e) => handleSpeak(e, 0.7)}
+                    aria-label={t.slowPronounceAria(card.word)}
+                    title={t.slowPronounceTitle}
+                    className={`inline-flex h-7 cursor-pointer items-center justify-center rounded-full border px-2 font-mono text-[11px] font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+                      speakingKind === 'slow'
+                        ? 'border-blue-600 bg-blue-700 text-white'
+                        : 'border-stone-200 bg-white text-stone-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800'
+                    }`}
+                  >
+                    0.7×
+                  </button>
+                </div>
               )}
             </div>
             <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5">
@@ -296,33 +504,57 @@ export default function Flashcard({
                 phonetic={card.phonetic}
                 lang={lang}
                 uiLang={uiLang}
-                size="sm"
+                size={hideWordOnFront ? 'md' : 'sm'}
               />
             </div>
-            <h2 className="mt-2.5 text-2xl font-bold text-stone-900 sm:text-3xl">
+            <h2
+              className={`mt-2.5 font-bold ${
+                hideWordOnFront
+                  ? 'text-lg text-stone-700 sm:text-xl'
+                  : 'text-2xl text-stone-900 sm:text-3xl'
+              }`}
+            >
               {card.meaning || (
                 <span className="italic text-stone-600">{t.noMeaning}</span>
               )}
             </h2>
 
             {card.context && (
-              <p className="mx-auto mt-4 max-w-xl rounded-xl bg-white px-4 py-3 text-sm leading-relaxed text-stone-700 ring-1 ring-stone-200/80 sm:text-base">
-                {showStructure && canToggleStructure ? (
-                  <ColoredContext
-                    context={card.context}
-                    word={card.word}
-                    uiLang={uiLang}
-                    showStructure
-                    showLegend
-                  />
-                ) : (
-                  <HighlightedContext
-                    context={card.context}
-                    word={card.word}
-                    uiLang={uiLang}
-                  />
+              <div className="mx-auto mt-4 max-w-xl space-y-2">
+                <p className="rounded-xl bg-white px-4 py-3 text-sm leading-relaxed text-stone-700 ring-1 ring-stone-200/80 sm:text-base">
+                  {showStructure && canToggleStructure ? (
+                    <ColoredContext
+                      context={card.context}
+                      word={card.word}
+                      uiLang={uiLang}
+                      showStructure
+                      showLegend
+                    />
+                  ) : (
+                    <HighlightedContext
+                      context={card.context}
+                      word={card.word}
+                      uiLang={uiLang}
+                    />
+                  )}
+                </p>
+                {speechAvailable && (
+                  <button
+                    type="button"
+                    tabIndex={!isFlipped ? -1 : 0}
+                    onClick={handleSpeakContext}
+                    aria-label={t.speakContextAria}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                      speakingKind === 'context'
+                        ? 'border-blue-600 bg-blue-700 text-white'
+                        : 'border-stone-200 bg-white text-stone-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-800'
+                    }`}
+                  >
+                    <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t.speakContextBtn}</span>
+                  </button>
                 )}
-              </p>
+              </div>
             )}
           </div>
 

@@ -234,6 +234,9 @@ async function authenticateBearer(request, env) {
   return await verifyGoogleIdToken(token, env);
 }
 
+const GAS_EXEC_PATTERN =
+  /^https:\/\/script\.google\.com\/macros\/(u\/\d+\/)?s\/[^/]+\/exec(\?.*)?$/i;
+
 function normalizeGasUrl(rawUrl) {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) return '';
@@ -241,7 +244,9 @@ function normalizeGasUrl(rawUrl) {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return '';
     parsed.pathname = parsed.pathname.replace(/\/+$/, '');
-    return parsed.toString();
+    const normalized = parsed.toString();
+    if (!GAS_EXEC_PATTERN.test(normalized)) return '';
+    return normalized;
   } catch {
     return '';
   }

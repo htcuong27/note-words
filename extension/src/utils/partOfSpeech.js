@@ -91,13 +91,17 @@ export function parsePartOfSpeech(raw) {
   return unique;
 }
 
-export function getPosInfo(code) {
+export function normalizePartOfSpeech(raw) {
+  return parsePartOfSpeech(raw).join(', ');
+}
+
+export function getPosInfo(code, uiLang = 'vi') {
   const key = ALIAS_MAP[String(code || '').toLowerCase()] || String(code || '').toLowerCase();
   const meta = POS_META[key];
   if (meta) {
     return {
       abbr: meta.abbr,
-      label: `${meta.vi} (${meta.en})`,
+      label: uiLang === 'en' ? meta.en : `${meta.vi} (${meta.en})`,
       badgeClass: meta.badgeClass,
     };
   }

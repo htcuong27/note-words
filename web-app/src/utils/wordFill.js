@@ -4,12 +4,50 @@
  */
 
 export const SPELLING_MODE_STORAGE_KEY = 'NOTE_WORD_SPELLING_MODE';
+export const STUDY_MODE_STORAGE_KEY = 'NOTE_WORD_STUDY_MODE';
 
 export const SPELLING_MODES = {
   OFF: 'off',
   FILL: 'fill',
   FULL: 'full',
 };
+
+export const STUDY_MODES = {
+  STANDARD: 'standard',
+  REVERSE: 'reverse',
+  LISTENING: 'listening',
+};
+
+export function getStudyMode() {
+  try {
+    const stored = localStorage.getItem(STUDY_MODE_STORAGE_KEY);
+    if (
+      stored === STUDY_MODES.STANDARD ||
+      stored === STUDY_MODES.REVERSE ||
+      stored === STUDY_MODES.LISTENING
+    ) {
+      return stored;
+    }
+    return STUDY_MODES.STANDARD;
+  } catch {
+    return STUDY_MODES.STANDARD;
+  }
+}
+
+export function setStudyMode(mode) {
+  const valid =
+    mode === STUDY_MODES.STANDARD ||
+    mode === STUDY_MODES.REVERSE ||
+    mode === STUDY_MODES.LISTENING
+      ? mode
+      : STUDY_MODES.STANDARD;
+  try {
+    localStorage.setItem(STUDY_MODE_STORAGE_KEY, valid);
+  } catch {
+    // Ignore storage errors
+  }
+  return valid;
+}
 
 export function getSpellingMode() {
   try {

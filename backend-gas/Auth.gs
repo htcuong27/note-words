@@ -9,6 +9,7 @@
  *                                 `ownerEmail` column (empty = any authenticated user; set `NONE` to block all)
  *   - SESSION_TTL_DAYS          : (Optional) App session lifetime in days (default: 30, max: 90)
  *   - SESSION_SECRET            : (Auto-generated) HMAC-SHA256 secret for signing long-lived app session tokens
+ *   - MIN_SESSION_IAT           : (Optional) Unix epoch seconds; revokes any sessionToken minted before this time
  */
 
 const TOKEN_INFO_ENDPOINT = "https://oauth2.googleapis.com/tokeninfo";
@@ -18,8 +19,47 @@ const SESSION_TOKEN_VERSION = "nw1";
 const DEFAULT_SESSION_TTL_DAYS = 30;
 const MAX_SESSION_TTL_DAYS = 90;
 const SESSION_SECRET_PROP = "SESSION_SECRET";
+let cachedScriptProperties = null;
 let cachedLegacyOwnerSet = null;
 let cachedSessionSecret = null;
+
+/**
+ * Load all Script Properties once per request execution to minimize PropertiesService RPCs.
+ */
+function getCachedScriptProperties() {
+  if (cachedScriptProperties !== null) {
+    return cachedScriptProperties;
+  }
+  try {
+    const props = PropertiesService.getScriptProperties();
+    if (props && typeof props.getProperties === "function") {
+      cachedScriptProperties = props.getProperties() || {};
+      return cachedScriptProperties;
+    }
+  } catch (_err) {
+    // Fall back to empty map
+  }
+  cachedScriptProperties = {};
+  return cachedScriptProperties;
+}
+
+function getScriptProp(propName) {
+  const map = getCachedScriptProperties();
+  if (Object.prototype.hasOwnProperty.call(map, propName)) {
+    return map[propName] || "";
+  }
+  try {
+    const props = PropertiesService.getScriptProperties();
+    if (props && typeof props.getProperty === "function") {
+      const val = props.getProperty(propName) || "";
+      map[propName] = val;
+      return val;
+    }
+  } catch (_err) {
+    // Non-fatal fallback
+  }
+  return "";
+}
 
 /**
  * Create an Error with a structured error code for JSON responses.
@@ -31,7 +71,7 @@ function createAuthError(code, message) {
 }
 
 function parseCsvProperty(propName) {
-  const raw = PropertiesService.getScriptProperties().getProperty(propName) || "";
+  const raw = getScriptProp(propName) || "";
   return raw
     .split(",")
     .map(function (item) {
@@ -64,7 +104,7 @@ function getLegacyOwnerSet() {
 }
 
 function getSessionTtlSeconds() {
-  const raw = PropertiesService.getScriptProperties().getProperty("SESSION_TTL_DAYS");
+  const raw = getScriptProp("SESSION_TTL_DAYS");
   const parsed = Number(raw);
   const days =
     Number.isFinite(parsed) && parsed >= 1
@@ -73,17 +113,25 @@ function getSessionTtlSeconds() {
   return days * 24 * 60 * 60;
 }
 
+function getMinSessionIatSeconds() {
+  const raw = String(getScriptProp("MIN_SESSION_IAT") || "").trim();
+  if (!raw) return 0;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+}
+
 function getOrCreateSessionSecret() {
   if (cachedSessionSecret) {
     return cachedSessionSecret;
   }
 
-  const props = PropertiesService.getScriptProperties();
-  let secret = String(props.getProperty(SESSION_SECRET_PROP) || "").trim();
+  let secret = String(getScriptProp(SESSION_SECRET_PROP) || "").trim();
   if (secret) {
     cachedSessionSecret = secret;
     return secret;
   }
+
+  const props = PropertiesService.getScriptProperties();
 
   // Generate and persist a random secret under ScriptLock so concurrent logins agree on the same key
   return withScriptLock(function () {
@@ -106,6 +154,9 @@ function getOrCreateSessionSecret() {
       props.setProperty(SESSION_SECRET_PROP, secret);
     }
     cachedSessionSecret = secret;
+    if (cachedScriptProperties !== null) {
+      cachedScriptProperties[SESSION_SECRET_PROP] = secret;
+    }
     return secret;
   });
 }
@@ -196,6 +247,7 @@ function verifySessionToken(sessionToken) {
   }
 
   const email = String((payload && payload.email) || "").trim().toLowerCase();
+  const iatSec = Number(payload && payload.iat) || 0;
   const expSec = Number(payload && payload.exp) || 0;
   const nowSec = Math.floor(Date.now() / 1000);
 
@@ -203,6 +255,14 @@ function verifySessionToken(sessionToken) {
     throw createAuthError(
       "UNAUTHORIZED",
       "Session has expired. Please sign in again.",
+    );
+  }
+
+  const minSessionIat = getMinSessionIatSeconds();
+  if (minSessionIat > 0 && (!iatSec || iatSec < minSessionIat)) {
+    throw createAuthError(
+      "UNAUTHORIZED",
+      "Session has been revoked. Please sign in again.",
     );
   }
 

@@ -58,6 +58,14 @@ fn default_true() -> bool {
     true
 }
 
+pub fn default_quick_capture_shortcut() -> String {
+    "CmdOrCtrl+Shift+N".to_string()
+}
+
+pub fn default_reminder_time() -> String {
+    "20:00".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -69,6 +77,18 @@ pub struct AppConfig {
     pub last_synced_at: i64,
     #[serde(default = "default_true")]
     pub scanner_enabled: bool,
+    #[serde(default = "default_quick_capture_shortcut")]
+    pub quick_capture_shortcut: String,
+    #[serde(default)]
+    pub launch_at_login: bool,
+    #[serde(default)]
+    pub daily_reminder_enabled: bool,
+    #[serde(default = "default_reminder_time")]
+    pub daily_reminder_time: String,
+    #[serde(default)]
+    pub last_reminder_date: String,
+    #[serde(default)]
+    pub last_sync_server_time: String,
 }
 
 impl Default for AppConfig {
@@ -81,6 +101,12 @@ impl Default for AppConfig {
             google_client_id: String::new(),
             last_synced_at: 0,
             scanner_enabled: true,
+            quick_capture_shortcut: default_quick_capture_shortcut(),
+            launch_at_login: false,
+            daily_reminder_enabled: false,
+            daily_reminder_time: default_reminder_time(),
+            last_reminder_date: String::new(),
+            last_sync_server_time: String::new(),
         }
     }
 }
@@ -252,4 +278,44 @@ pub struct BackfillPosResult {
     pub updated_count: usize,
     pub checked_count: usize,
     pub remaining_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeatmapDay {
+    pub date: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForecastDay {
+    pub date: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewAnalytics {
+    pub total_words: usize,
+    pub due_words: usize,
+    pub new_words: usize,
+    pub learning_words: usize,
+    pub mastered_words: usize,
+    pub reviewed_today: usize,
+    pub total_reviews: usize,
+    pub retention_rate: f64,
+    pub streak: usize,
+    pub longest_streak: usize,
+    pub heatmap: Vec<HeatmapDay>,
+    pub forecast: Vec<ForecastDay>,
+    pub hard_words: Vec<Word>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub imported_count: usize,
+    pub skipped_count: usize,
+    pub total_parsed: usize,
 }

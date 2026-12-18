@@ -24,9 +24,13 @@ export const api = {
   checkFullWord: (word, userInput) =>
     invoke('check_full_word', { word, userInput }),
   analyzePhonetic: (ipa) => invoke('analyze_phonetic', { ipa }),
+  analyzePhoneticsBatch: (ipas) => invoke('analyze_phonetics_batch', { ipas }),
   lookupPhonetic: (word, lang = 'English') =>
     invoke('lookup_phonetic', { word, lang }),
-  speakWord: (text, lang = 'English') => invoke('speak_word', { text, lang }),
+  speakWord: (text, lang = 'English', rate = null) =>
+    invoke('speak_word', { text, lang, rate }),
+  speakContext: (text, lang = 'English', rate = null) =>
+    invoke('speak_context', { text, lang, rate }),
   stopSpeaking: () => invoke('stop_speaking'),
   syncWithCloud: () => invoke('sync_with_cloud'),
   testGasConnection: (gasUrl) => invoke('test_gas_connection', { gasUrl }),
@@ -61,6 +65,20 @@ export const api = {
   getScannerStatus: () => invoke('get_scanner_status'),
   setScannerEnabled: (enabled) => invoke('set_scanner_enabled', { enabled }),
   requestAccessibilityPermission: () => invoke('request_accessibility_permission'),
+  hideWindow: (label) => invoke('hide_window', { label }),
+  openMainWindow: () => invoke('open_main_window'),
+  openQuickCapture: () => invoke('open_quick_capture'),
+  openMiniReview: () => invoke('open_mini_review'),
+  updateQuickCaptureShortcut: (shortcut) =>
+    invoke('update_quick_capture_shortcut', { shortcut }),
+  setLaunchAtLogin: (enabled) => invoke('set_launch_at_login', { enabled }),
+  sendTestNotification: () => invoke('send_test_notification'),
+  getReviewAnalytics: (lang = null, days = 90) =>
+    invoke('get_review_analytics', { lang, days }),
+  exportWordsData: (format, lang = null) =>
+    invoke('export_words_data', { format, lang }),
+  importWordsData: (format, content, lang = null) =>
+    invoke('import_words_data', { format, content, lang }),
 };
 
 export function subscribeTauriEvent(eventName, handler) {

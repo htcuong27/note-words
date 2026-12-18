@@ -1,25 +1,19 @@
-import { Keyboard, RefreshCw } from 'lucide-react';
-import { LayoutGroup, m } from 'motion/react';
+import { Headphones, Keyboard, RefreshCw } from 'lucide-react';
 import { formatCacheAge } from '../../utils/i18n';
-import { SPELLING_MODES } from '../../utils/wordFill';
-
-const PILL_SPRING = {
-  type: 'spring',
-  stiffness: 460,
-  damping: 34,
-  mass: 0.75,
-};
+import { SPELLING_MODES, STUDY_MODES } from '../../utils/wordFill';
 
 export default function ReviewToolbar({
   t,
   currentLang,
   uiLang,
   dueOnly,
+  studyMode = STUDY_MODES.STANDARD,
   spellingMode = SPELLING_MODES.FILL,
   lastSyncedAt,
   loading,
   apiUrl,
   onChangeDueOnly,
+  onChangeStudyMode,
   onChangeSpellingMode,
   onReload,
 }) {
@@ -38,104 +32,134 @@ export default function ReviewToolbar({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <LayoutGroup id="nw-review-due-filter">
+        <div
+          role="group"
+          aria-label={t.filterGroupAria}
+          className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 shadow-2xs"
+        >
+          {[
+            { value: true, label: t.dueBtn },
+            { value: false, label: t.allBtn },
+          ].map((opt) => {
+            const active = dueOnly === opt.value;
+            return (
+              <button
+                key={String(opt.value)}
+                type="button"
+                onClick={() => onChangeDueOnly(opt.value)}
+                aria-pressed={active}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                  active
+                    ? 'bg-blue-700 text-white shadow-2xs'
+                    : 'text-stone-700 hover:text-stone-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {onChangeStudyMode && (
           <div
             role="group"
-            aria-label={t.filterGroupAria}
-            className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 shadow-2xs"
+            aria-label={t.studyModeGroupAria}
+            className="inline-flex items-center rounded-xl border border-stone-200 bg-white p-0.5 shadow-2xs"
           >
+            <span
+              className="inline-flex items-center px-2 text-stone-500"
+              title={t.studyModeGroupAria}
+            >
+              <Headphones className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            </span>
             {[
-              { value: true, label: t.dueBtn },
-              { value: false, label: t.allBtn },
+              {
+                value: STUDY_MODES.STANDARD,
+                label: t.studyModeStandard,
+                title: t.studyModeStandardTitle,
+              },
+              {
+                value: STUDY_MODES.REVERSE,
+                label: t.studyModeReverse,
+                title: t.studyModeReverseTitle,
+              },
+              {
+                value: STUDY_MODES.LISTENING,
+                label: t.studyModeListening,
+                title: t.studyModeListeningTitle,
+              },
             ].map((opt) => {
-              const active = dueOnly === opt.value;
+              const active = studyMode === opt.value;
               return (
                 <button
-                  key={String(opt.value)}
+                  key={opt.value}
                   type="button"
-                  onClick={() => onChangeDueOnly(opt.value)}
+                  onClick={() => onChangeStudyMode(opt.value)}
                   aria-pressed={active}
-                  className={`relative cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
-                    active ? 'text-white' : 'text-stone-700 hover:text-stone-900'
+                  title={opt.title}
+                  className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                    active
+                      ? 'bg-indigo-700 text-white shadow-2xs'
+                      : 'text-stone-700 hover:text-stone-900'
                   }`}
                 >
-                  {active && (
-                    <m.span
-                      layoutId="nw-review-filter-pill"
-                      transition={PILL_SPRING}
-                      className="absolute inset-0 rounded-lg bg-blue-700 shadow-2xs"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span className="relative z-10">{opt.label}</span>
+                  {opt.label}
                 </button>
               );
             })}
           </div>
-        </LayoutGroup>
+        )}
 
         {onChangeSpellingMode && (
-          <LayoutGroup id="nw-review-spelling-mode">
-            <div
-              role="group"
-              aria-label={t.spellingModeGroupAria}
-              className="inline-flex items-center rounded-xl border border-stone-200 bg-white p-0.5 shadow-2xs"
+          <div
+            role="group"
+            aria-label={t.spellingModeGroupAria}
+            className="inline-flex items-center rounded-xl border border-stone-200 bg-white p-0.5 shadow-2xs"
+          >
+            <span
+              className="inline-flex items-center px-2 text-stone-500"
+              title={t.spellingDrillLabel}
             >
-              <span
-                className="inline-flex items-center px-2 text-stone-500"
-                title={t.spellingDrillLabel}
-              >
-                <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              </span>
-              {[
-                {
-                  value: SPELLING_MODES.OFF,
-                  label: t.spellingModeOff,
-                  title: t.spellingModeOffTitle,
-                },
-                {
-                  value: SPELLING_MODES.FILL,
-                  label: t.spellingModeFill,
-                  title: t.spellingModeFillTitle,
-                },
-                {
-                  value: SPELLING_MODES.FULL,
-                  label: t.spellingModeFull,
-                  title: t.spellingModeFullTitle,
-                },
-              ].map((opt) => {
-                const active = spellingMode === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => onChangeSpellingMode(opt.value)}
-                    aria-pressed={active}
-                    title={opt.title}
-                    className={`relative cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
-                      active
-                        ? 'text-white'
-                        : 'text-stone-700 hover:text-stone-900'
-                    }`}
-                  >
-                    {active && (
-                      <m.span
-                        layoutId="nw-spelling-mode-pill"
-                        transition={PILL_SPRING}
-                        className={`absolute inset-0 rounded-lg shadow-2xs ${
-                          opt.value === SPELLING_MODES.OFF
-                            ? 'bg-stone-700'
-                            : 'bg-amber-500'
-                        }`}
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="relative z-10">{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </LayoutGroup>
+              <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            </span>
+            {[
+              {
+                value: SPELLING_MODES.OFF,
+                label: t.spellingModeOff,
+                title: t.spellingModeOffTitle,
+              },
+              {
+                value: SPELLING_MODES.FILL,
+                label: t.spellingModeFill,
+                title: t.spellingModeFillTitle,
+              },
+              {
+                value: SPELLING_MODES.FULL,
+                label: t.spellingModeFull,
+                title: t.spellingModeFullTitle,
+              },
+            ].map((opt) => {
+              const active = spellingMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => onChangeSpellingMode(opt.value)}
+                  aria-pressed={active}
+                  title={opt.title}
+                  className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                    active
+                      ? opt.value === SPELLING_MODES.OFF
+                        ? 'bg-stone-700 text-white shadow-2xs dark:bg-stone-600'
+                        : 'bg-amber-600 text-white shadow-2xs dark:bg-amber-500 dark:text-stone-950'
+                      : 'text-stone-700 hover:text-stone-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         )}
 
         <button

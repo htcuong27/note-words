@@ -658,6 +658,38 @@ pub fn read_focused_selection() -> Option<CapturedSelection> {
     macos_ax::read_focused_selection()
 }
 
+/// Best-effort fallback: read plain text from the macOS pasteboard (`pbpaste`)
+/// and return it only if it passes vocabulary word/phrase validation.
+#[cfg(target_os = "macos")]
+pub fn read_clipboard_word() -> Option<CapturedSelection> {
+    let output = std::process::Command::new("/usr/bin/pbpaste").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let word = normalize_capturable_word(raw.trim())?;
+    Some(CapturedSelection {
+        word,
+        context: String::new(),
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn read_clipboard_word() -> Option<CapturedSelection> {
+    None
+}
+
+/// Try Accessibility selection first (if enabled), then fall back to clipboard text
+/// when `AXSelectedText` is empty (e.g. PDF viewers or apps without AX text support).
+pub fn read_selection_with_clipboard_fallback(scanner_enabled: bool) -> Option<CapturedSelection> {
+    if scanner_enabled {
+        if let Some(sel) = read_focused_selection() {
+            return Some(sel);
+        }
+    }
+    read_clipboard_word()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

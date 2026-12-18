@@ -2,6 +2,57 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import { getTranslations } from '../utils/i18n';
 
+const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
+let gisLoadPromise = null;
+
+function loadGoogleIdentityScript() {
+  if (typeof window === 'undefined') {
+    return Promise.reject(new Error('No window'));
+  }
+  if (window.google?.accounts?.id) {
+    return Promise.resolve();
+  }
+  if (gisLoadPromise) {
+    return gisLoadPromise;
+  }
+
+  gisLoadPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${GIS_SCRIPT_SRC}"]`);
+    const finish = (ok) => {
+      if (ok && window.google?.accounts?.id) {
+        resolve();
+      } else {
+        gisLoadPromise = null;
+        reject(new Error('GIS load failed'));
+      }
+    };
+
+    const script = existing || document.createElement('script');
+    const timeout = setTimeout(() => finish(Boolean(window.google?.accounts?.id)), 8000);
+
+    const onLoad = () => {
+      clearTimeout(timeout);
+      finish(true);
+    };
+    const onError = () => {
+      clearTimeout(timeout);
+      finish(false);
+    };
+
+    script.addEventListener('load', onLoad, { once: true });
+    script.addEventListener('error', onError, { once: true });
+
+    if (!existing) {
+      script.src = GIS_SCRIPT_SRC;
+      script.async = true;
+      script.defer = true;
+      document.head.appendChild(script);
+    }
+  });
+
+  return gisLoadPromise;
+}
+
 export default function GoogleSignInButton({
   clientId,
   uiLang = 'vi',
@@ -30,21 +81,23 @@ export default function GoogleSignInButton({
       return;
     }
 
-    let attempts = 0;
-    const maxAttempts = 50; // ~5 seconds
-    const timer = setInterval(() => {
-      attempts += 1;
-      if (window.google?.accounts?.id) {
-        clearInterval(timer);
-        setScriptReady(true);
-        setLoadFailed(false);
-      } else if (attempts >= maxAttempts) {
-        clearInterval(timer);
-        setLoadFailed(true);
-      }
-    }, 100);
+    let cancelled = false;
+    loadGoogleIdentityScript()
+      .then(() => {
+        if (!cancelled) {
+          setScriptReady(true);
+          setLoadFailed(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLoadFailed(true);
+        }
+      });
 
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+    };
   }, [clientId]);
 
   useEffect(() => {

@@ -1,26 +1,19 @@
+import {
+  DEFAULT_SHEET_LANG,
+  getTodayDateString,
+  normalizeGasUrl,
+  normalizeHostname,
+} from '../utils/common';
+
+export {
+  DEFAULT_SHEET_LANG,
+  getTodayDateString,
+  normalizeGasUrl,
+  normalizeHostname,
+};
+
 export const WEB_APP_URL = 'https://note-word.pages.dev';
-export const DEFAULT_SHEET_LANG = 'English';
 export const CACHE_TTL_MS = 15 * 60 * 1000;
-
-export function getTodayDateString() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-export function normalizeGasUrl(rawUrl) {
-  const trimmed = String(rawUrl || '').trim();
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    parsed.pathname = parsed.pathname.replace(/\/+$/, '');
-    return parsed.toString();
-  } catch {
-    return trimmed.replace(/\/+$/, '');
-  }
-}
 
 export async function loadSyncSettings() {
   if (typeof chrome !== 'undefined' && chrome.storage?.sync) {
@@ -29,13 +22,27 @@ export async function loadSyncSettings() {
       'NOTE_WORD_LANG',
       'UI_LANG',
       'UI_LANG_UPDATED_AT',
+      'DISABLED_DOMAINS',
+      'PAUSED_UNTIL',
     ]);
+  }
+  let disabledDomains = [];
+  try {
+    const raw = localStorage.getItem('DISABLED_DOMAINS');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) disabledDomains = parsed;
+    }
+  } catch {
+    disabledDomains = [];
   }
   return {
     GAS_WEB_APP_URL: localStorage.getItem('GAS_WEB_APP_URL') || '',
     NOTE_WORD_LANG: DEFAULT_SHEET_LANG,
     UI_LANG: localStorage.getItem('UI_LANG') || 'vi',
     UI_LANG_UPDATED_AT: Number(localStorage.getItem('UI_LANG_UPDATED_AT')) || 0,
+    DISABLED_DOMAINS: disabledDomains,
+    PAUSED_UNTIL: Number(localStorage.getItem('PAUSED_UNTIL')) || 0,
   };
 }
 
@@ -58,7 +65,117 @@ export async function saveSyncSettings(values) {
         String(values.UI_LANG_UPDATED_AT)
       );
     }
+    if (values.DISABLED_DOMAINS !== undefined) {
+      localStorage.setItem(
+        'DISABLED_DOMAINS',
+        JSON.stringify(values.DISABLED_DOMAINS)
+      );
+    }
+    if (values.PAUSED_UNTIL !== undefined) {
+      localStorage.setItem('PAUSED_UNTIL', String(values.PAUSED_UNTIL));
+    }
   }
+}
+
+export async function loadActiveTabHostname() {
+  if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
+    try {
+      const [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      return normalizeHostname(tab?.url || '');
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+export async function loadPendingSavesCount() {
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    const data = await chrome.storage.local.get([
+      'PENDING_WORD_SAVES',
+      'PENDING_REVIEW_UPDATES',
+    ]);
+    const saves = Array.isArray(data.PENDING_WORD_SAVES)
+      ? data.PENDING_WORD_SAVES.length
+      : 0;
+    const reviews = Array.isArray(data.PENDING_REVIEW_UPDATES)
+      ? data.PENDING_REVIEW_UPDATES.length
+      : 0;
+    return saves + reviews;
+  }
+  return 0;
+}
+
+export async function submitReviewWord(payload) {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    try {
+      return await chrome.runtime.sendMessage({
+        type: 'REVIEW_WORD',
+        payload,
+      });
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true };
+}
+
+export async function saveWordFromPopup(payload) {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    try {
+      return await chrome.runtime.sendMessage({
+        type: 'SAVE_WORD',
+        payload,
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Connection error' };
+    }
+  }
+  return {
+    ok: false,
+    error: 'Saving words requires running inside the Chrome Extension.',
+  };
+}
+
+export async function fetchAvailableLangs() {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'LIST_LANGS' });
+      if (res?.ok && Array.isArray(res.langs) && res.langs.length > 0) {
+        return res.langs;
+      }
+    } catch {
+      // Ignore if backend does not support LIST_LANGS yet
+    }
+  }
+  return [];
+}
+
+export async function updateBadgeCountOnly(count) {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    try {
+      await chrome.runtime.sendMessage({
+        type: 'SYNC_BADGE_COUNT',
+        count,
+      });
+    } catch {
+      // Ignore if SW unavailable
+    }
+  }
+}
+
+export async function flushPendingSaves() {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    try {
+      return await chrome.runtime.sendMessage({ type: 'FLUSH_PENDING_SAVES' });
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: false };
 }
 
 export async function loadAuthState() {
@@ -175,8 +292,6 @@ export async function syncExtensionBadge(count, words, cacheKey, todayStr) {
 }
 
 export async function fetchDueWordsData({
-  gasUrl,
-  sheetLang = DEFAULT_SHEET_LANG,
   copy,
   force = false,
 }) {
@@ -201,40 +316,15 @@ export async function fetchDueWordsData({
     };
   }
 
-  const query = new URLSearchParams({
-    action: 'getWords',
-    lang: sheetLang || DEFAULT_SHEET_LANG,
-    dueOnly: 'true',
-  });
-  const separator = gasUrl.includes('?') ? '&' : '?';
-  const response = await fetch(`${gasUrl}${separator}${query.toString()}`, {
-    method: 'GET',
-    redirect: 'follow',
-    credentials: 'omit',
-  });
-
-  if (!response.ok) {
-    if (response.status === 404) {
-      throw new Error(copy.fetch404Hint);
-    }
-    throw new Error(`HTTP ${response.status}`);
+  // Dev preview outside Chrome Extension runtime: return local dev cache without unauthenticated GAS GET
+  const devCached = await loadCachedDueWords();
+  if (devCached && Array.isArray(devCached.words)) {
+    return {
+      words: devCached.words,
+      updatedAt: devCached.updatedAt || Date.now(),
+    };
   }
-
-  const json = await response.json();
-  if (!json || json.success === false) {
-    throw new Error(json?.error || 'Invalid response');
-  }
-
-  const words = Array.isArray(json.data) ? json.data : [];
-  const cacheKey = `${gasUrl}::${sheetLang || DEFAULT_SHEET_LANG}`;
-  const updatedAt = await syncExtensionBadge(
-    words.length,
-    words,
-    cacheKey,
-    getTodayDateString()
-  );
-
-  return { words, updatedAt };
+  throw new Error('Extension runtime is required to sync authenticated GAS data.');
 }
 
 export async function openWebAppTab() {

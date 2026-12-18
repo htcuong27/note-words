@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import TitlebarNav from './components/TitlebarNav';
 import AuthGate from './components/AuthGate';
 import ReviewView from './components/ReviewView';
 import VocabularyView from './components/VocabularyView';
+import StatsView from './components/StatsView';
 import SettingsView from './components/SettingsView';
 import QuickAddModal from './components/QuickAddModal';
 import { api, subscribeTauriEvent } from './utils/tauriApi';
@@ -31,11 +32,29 @@ function writeOfflineMode(enabled) {
   }
 }
 
+function getTodayDateString() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function isWordDueOn(word, todayStr) {
+  const date = String(word?.nextReviewDate || '').trim();
+  if (!date) return true;
+  return date.slice(0, 10) <= todayStr;
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('review');
   const [appState, setAppState] = useState(null);
   const [allWords, setAllWords] = useState([]);
-  const [dueWords, setDueWords] = useState([]);
+  const [todayStr, setTodayStr] = useState(() => getTodayDateString());
+  const dueWords = useMemo(
+    () => allWords.filter((w) => isWordDueOn(w, todayStr)),
+    [allWords, todayStr]
+  );
   const loadId = useRef(0);
   const syncInFlight = useRef(false);
   const lastFocusReloadRef = useRef(0);
@@ -87,14 +106,11 @@ export default function App() {
     const id = ++loadId.current;
     const state = await api.getAppState();
     const currentLang = state?.config?.lang || 'English';
-    const [all, due] = await Promise.all([
-      api.listWords({ lang: currentLang, dueOnly: false }),
-      api.listWords({ lang: currentLang, dueOnly: true }),
-    ]);
+    const all = await api.listWords({ lang: currentLang, dueOnly: false });
     if (id !== loadId.current) return state;
     setAppState(state);
+    setTodayStr(getTodayDateString());
     setAllWords(all || []);
-    setDueWords(due || []);
     return state;
   }, []);
 
@@ -211,7 +227,10 @@ export default function App() {
       } else if (key === '2') {
         e.preventDefault();
         setActiveTab('list');
-      } else if (key === '3' || e.key === ',') {
+      } else if (key === '3') {
+        e.preventDefault();
+        setActiveTab('stats');
+      } else if (key === '4' || e.key === ',') {
         e.preventDefault();
         setActiveTab('settings');
       } else if (key === 'r') {
@@ -404,6 +423,10 @@ export default function App() {
                   onOpenQuickAdd={() => setQuickAddOpen(true)}
                   onToast={showToast}
                 />
+              )}
+
+              {activeTab === 'stats' && (
+                <StatsView lang={lang} uiLang={uiLang} onToast={showToast} />
               )}
 
               {activeTab === 'settings' && (

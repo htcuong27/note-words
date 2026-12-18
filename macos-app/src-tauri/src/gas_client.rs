@@ -9,6 +9,48 @@ pub struct GasAuthResponse {
     pub session: AuthSession,
 }
 
+/// Returns true when the GAS backend does not support a newer Wave 2/3 action
+/// (e.g. `BATCH_SYNC` or `SYNC_DELTA`), allowing graceful fallback to legacy actions.
+pub fn is_invalid_action_error(err: &str) -> bool {
+    let upper = err.trim().to_uppercase();
+    upper.starts_with("[INVALID_ACTION]")
+        || upper.contains("UNKNOWN ACTION")
+        || upper.contains("INVALID ACTION")
+        || upper.contains("UNSUPPORTED POST ACTION")
+        || upper.contains("UNSUPPORTED ACTION")
+}
+
+#[derive(Debug, Clone)]
+pub struct BatchSyncOp {
+    pub client_op_id: String,
+    pub op_type: String,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct BatchSyncItemResult {
+    pub client_op_id: String,
+    pub ok: bool,
+    pub word: Option<Word>,
+    pub code: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct BatchSyncResponse {
+    pub results: Vec<BatchSyncItemResult>,
+    #[allow(dead_code)]
+    pub server_time: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SyncDeltaResponse {
+    pub upserted: Vec<Word>,
+    pub deleted_ids: Vec<String>,
+    pub server_time: String,
+    pub full_sync: bool,
+}
+
 /// Returns true for deterministic GAS errors where retrying the exact same
 /// queued mutation will never succeed (e.g., word already deleted on server,
 /// malformed payload, or duplicate-word rename conflict).
@@ -188,6 +230,131 @@ pub async fn get_words(
 
     let data = val.get("data").cloned().unwrap_or_else(|| json!([]));
     serde_json::from_value(data).map_err(|e| format!("Failed to parse words from GAS: {e}"))
+}
+
+pub async fn sync_delta(
+    client: &reqwest::Client,
+    gas_url: &str,
+    session: &AuthSession,
+    lang: &str,
+    since: &str,
+    client_today: &str,
+) -> Result<SyncDeltaResponse, String> {
+    let val = post_gas(
+        client,
+        gas_url,
+        json!({
+            "action": "SYNC_DELTA",
+            "lang": lang,
+            "since": since,
+            "clientToday": client_today,
+        }),
+        session,
+    )
+    .await?;
+
+    let data = val.get("data").unwrap_or(&val);
+    let upserted: Vec<Word> = serde_json::from_value(
+        data.get("upserted").cloned().unwrap_or_else(|| json!([])),
+    )
+    .map_err(|e| format!("Failed to parse SYNC_DELTA upserted words: {e}"))?;
+    let deleted_ids: Vec<String> = serde_json::from_value(
+        data.get("deletedIds").cloned().unwrap_or_else(|| json!([])),
+    )
+    .unwrap_or_default();
+    let server_time = data
+        .get("serverTime")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let full_sync = data
+        .get("fullSync")
+        .and_then(Value::as_bool)
+        .unwrap_or(since.trim().is_empty());
+
+    Ok(SyncDeltaResponse {
+        upserted,
+        deleted_ids,
+        server_time,
+        full_sync,
+    })
+}
+
+pub async fn batch_sync(
+    client: &reqwest::Client,
+    gas_url: &str,
+    session: &AuthSession,
+    lang: &str,
+    client_today: &str,
+    ops: &[BatchSyncOp],
+) -> Result<BatchSyncResponse, String> {
+    let ops_json: Vec<Value> = ops
+        .iter()
+        .map(|op| {
+            json!({
+                "clientOpId": op.client_op_id,
+                "type": op.op_type,
+                "payload": op.payload,
+            })
+        })
+        .collect();
+
+    let val = post_gas(
+        client,
+        gas_url,
+        json!({
+            "action": "BATCH_SYNC",
+            "lang": lang,
+            "clientToday": client_today,
+            "ops": ops_json,
+        }),
+        session,
+    )
+    .await?;
+
+    let data = val.get("data").unwrap_or(&val);
+    let server_time = data
+        .get("serverTime")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    let mut results = Vec::new();
+    if let Some(arr) = data.get("results").and_then(Value::as_array) {
+        for item in arr {
+            let client_op_id = item
+                .get("clientOpId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let ok = item.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let word = item
+                .get("word")
+                .and_then(|w| serde_json::from_value::<Word>(w.clone()).ok());
+            let code = item
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let error = item
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            results.push(BatchSyncItemResult {
+                client_op_id,
+                ok,
+                word,
+                code,
+                error,
+            });
+        }
+    }
+
+    Ok(BatchSyncResponse {
+        results,
+        server_time,
+    })
 }
 
 pub async fn add_word(
@@ -398,5 +565,10 @@ mod tests {
         assert!(!is_terminal_sync_error("[INTERNAL_ERROR] Script timeout"));
         assert!(!is_terminal_sync_error("Failed to reach Google Apps Script: dns error"));
         assert!(!is_terminal_sync_error("GAS server returned HTTP 503"));
+
+        assert!(is_invalid_action_error("[INVALID_ACTION] Unknown action"));
+        assert!(is_invalid_action_error("[BAD_REQUEST] Unsupported POST action: SYNC_DELTA"));
+        assert!(is_invalid_action_error("[BAD_REQUEST] Unsupported action: BATCH_SYNC"));
+        assert!(!is_invalid_action_error("[UNAUTHORIZED] Session has expired."));
     }
 }

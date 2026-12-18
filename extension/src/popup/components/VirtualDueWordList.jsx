@@ -10,9 +10,11 @@ const VirtualDueRow = memo(function VirtualDueRow({
   speechAvailable,
   isSpeaking,
   sheetLang,
+  uiLang,
   t,
   onToggleReveal,
   onSpeak,
+  onRate,
 }) {
   const liRef = useCallback(
     (el) => {
@@ -38,9 +40,11 @@ const VirtualDueRow = memo(function VirtualDueRow({
         speechAvailable={speechAvailable}
         isSpeaking={isSpeaking}
         sheetLang={sheetLang}
+        uiLang={uiLang}
         t={t}
         onToggleReveal={onToggleReveal}
         onSpeak={onSpeak}
+        onRate={onRate}
       />
     </li>
   );
@@ -49,7 +53,7 @@ const VirtualDueRow = memo(function VirtualDueRow({
 const VIRTUAL_VIEWPORT_HEIGHT = 280;
 const VIRTUAL_ITEM_GAP = 8;
 const VIRTUAL_OVERSCAN = 2;
-const VIRTUAL_ESTIMATED_EXPANDED = 92;
+const VIRTUAL_ESTIMATED_EXPANDED = 136;
 const VIRTUAL_ESTIMATED_COLLAPSED = 70;
 
 function findFirstIndexAfter(offsets, count, target) {
@@ -73,9 +77,11 @@ export default function VirtualDueWordList({
   speechAvailable,
   speakingId,
   sheetLang,
+  uiLang,
   t,
   onToggleReveal,
   onSpeak,
+  onRate,
 }) {
   const [scrollTop, setScrollTop] = useState(0);
   const [measureVersion, setMeasureVersion] = useState(0);
@@ -216,9 +222,11 @@ export default function VirtualDueWordList({
               speechAvailable={speechAvailable}
               isSpeaking={speakingId === item.id}
               sheetLang={sheetLang}
+              uiLang={uiLang}
               t={t}
               onToggleReveal={onToggleReveal}
               onSpeak={onSpeak}
+              onRate={onRate}
             />
           );
         })}

@@ -5,7 +5,7 @@
  * payload to avoid CORS preflight (OPTIONS) which GAS Web Apps do not handle.
  */
 
-import { isWordDue } from './sm2';
+import { getTodayDateString, isWordDue } from './sm2';
 import {
   clearAuthSession,
   getAuthSession,
@@ -19,6 +19,7 @@ export const STORAGE_KEYS = {
   UI_LANG: 'NOTE_WORD_UI_LANG',
   UI_LANG_UPDATED_AT: 'NOTE_WORD_UI_LANG_UPDATED_AT',
   WORDS_CACHE: 'NOTE_WORD_WORDS_CACHE_V1',
+  REVIEW_OUTBOX: 'NOTE_WORD_REVIEW_OUTBOX_V1',
 };
 
 export const WORDS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -357,7 +358,7 @@ async function parseGasResponse(response) {
   return json;
 }
 
-async function postGas(payload, overrideUrl, overrideAuth) {
+async function postGas(payload, overrideUrl, overrideAuth, { keepalive = false } = {}) {
   const baseUrl = requireApiUrl(overrideUrl);
   let sessionToken = '';
   let idToken = '';
@@ -398,6 +399,7 @@ async function postGas(payload, overrideUrl, overrideAuth) {
       'Content-Type': 'text/plain;charset=utf-8',
     },
     body: JSON.stringify(body),
+    ...(keepalive ? { keepalive: true } : {}),
   });
   return parseGasResponse(response);
 }
@@ -418,49 +420,72 @@ export async function verifyAuthSession({ url, idToken, sessionToken } = {}) {
 }
 
 /**
- * Fetch words from Google Sheets with localStorage TTL cache & in-flight deduplication.
+ * Fetch words from Google Sheets with Stale-While-Revalidate (SWR) localStorage cache
+ * & in-flight deduplication.
  * Uses authenticated POST (`GET_WORDS`) so Google ID tokens are never placed in URL query strings.
- * @param {{ lang?: string, dueOnly?: boolean, url?: string, forceRefresh?: boolean }} options
+ * @param {{ lang?: string, dueOnly?: boolean, url?: string, forceRefresh?: boolean, onRevalidated?: (words: Array) => void }} options
  */
 export async function getWords({
   lang = getCurrentLang(),
   dueOnly = false,
   url,
   forceRefresh = false,
+  onRevalidated,
 } = {}) {
   const baseUrl = requireApiUrl(url);
   const cacheKey = buildCacheKey(baseUrl, lang);
 
+  const startNetworkFetch = () => {
+    let fetchPromise = inflightRequests.get(cacheKey);
+    if (!fetchPromise) {
+      fetchPromise = postGas(
+        {
+          action: 'GET_WORDS',
+          lang,
+          dueOnly: false,
+        },
+        baseUrl
+      )
+        .then((json) => {
+          const words = Array.isArray(json.data) ? json.data : [];
+          writeWordsCache(cacheKey, words);
+          return words;
+        })
+        .finally(() => {
+          inflightRequests.delete(cacheKey);
+        });
+
+      inflightRequests.set(cacheKey, fetchPromise);
+    }
+    return fetchPromise;
+  };
+
   if (!forceRefresh) {
     const cached = readWordsCache(cacheKey);
-    if (cached?.isFresh) {
+    if (cached) {
+      // Stale-While-Revalidate: return cached words immediately even if >5 min old,
+      // and silently revalidate in the background when stale & online.
+      if (
+        !cached.isFresh &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
+        startNetworkFetch()
+          .then((freshWords) => {
+            if (typeof onRevalidated === 'function') {
+              onRevalidated(
+                dueOnly ? freshWords.filter((w) => isWordDue(w)) : freshWords
+              );
+            }
+          })
+          .catch(() => {
+            // Non-fatal background revalidation error
+          });
+      }
       return dueOnly ? cached.words.filter((w) => isWordDue(w)) : cached.words;
     }
   }
 
-  let fetchPromise = inflightRequests.get(cacheKey);
-  if (!fetchPromise) {
-    fetchPromise = postGas(
-      {
-        action: 'GET_WORDS',
-        lang,
-        dueOnly: false,
-      },
-      baseUrl
-    )
-      .then((json) => {
-        const words = Array.isArray(json.data) ? json.data : [];
-        writeWordsCache(cacheKey, words);
-        return words;
-      })
-      .finally(() => {
-        inflightRequests.delete(cacheKey);
-      });
-
-    inflightRequests.set(cacheKey, fetchPromise);
-  }
-
-  const allWords = await fetchPromise;
+  const allWords = await startNetworkFetch();
   return dueOnly ? allWords.filter((w) => isWordDue(w)) : allWords;
 }
 
@@ -524,8 +549,10 @@ export function updateReview({
   lastReviewedAt,
   quality,
   lang = getCurrentLang(),
+  url,
+  keepalive = false,
 }) {
-  const baseUrl = requireApiUrl();
+  const baseUrl = requireApiUrl(url);
   const cacheKey = buildCacheKey(baseUrl, lang);
   const lockKey = `${cacheKey}::${id}`;
   const seq = (reviewSyncSeq.get(lockKey) || 0) + 1;
@@ -546,7 +573,9 @@ export function updateReview({
         lastReviewedAt,
         quality,
       },
-      baseUrl
+      baseUrl,
+      undefined,
+      { keepalive }
     );
     // Only apply server response to local cache if no newer rating for this card is queued
     if (json.data && reviewSyncSeq.get(lockKey) === seq) {
@@ -569,6 +598,196 @@ export function updateReview({
     .catch(() => {});
 
   return nextChain;
+}
+
+const inflightOutboxFlushes = new Map();
+
+function readRawReviewOutbox() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.REVIEW_OUTBOX);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRawReviewOutbox(items) {
+  try {
+    if (!items || items.length === 0) {
+      localStorage.removeItem(STORAGE_KEYS.REVIEW_OUTBOX);
+    } else {
+      localStorage.setItem(STORAGE_KEYS.REVIEW_OUTBOX, JSON.stringify(items));
+    }
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
+}
+
+export function isRetryableSyncError(err) {
+  if (!err) return true;
+  if (err.code === 'UNAUTHORIZED') return false;
+  if (err.code === 'LOCK_TIMEOUT') return true;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  const msg = String(err.message || '');
+  if (/failed to fetch|networkerror|load failed|timeout|http 5\d\d|http 429/i.test(msg)) {
+    return true;
+  }
+  return err.name === 'TypeError';
+}
+
+export function getPendingReviewOutbox({ lang = getCurrentLang(), url } = {}) {
+  const baseUrl = url !== undefined ? String(url).trim() : getApiUrl();
+  if (!baseUrl) return [];
+  const cacheKey = buildCacheKey(baseUrl, lang);
+  return readRawReviewOutbox().filter((item) => item && item.cacheKey === cacheKey);
+}
+
+export function enqueueReviewOutbox({
+  id,
+  word = '',
+  repetition,
+  interval,
+  easeFactor,
+  nextReviewDate,
+  lastReviewedAt,
+  quality,
+  lang = getCurrentLang(),
+  url,
+}) {
+  const baseUrl = url !== undefined ? String(url).trim() : getApiUrl();
+  if (!baseUrl || !id) return [];
+  const cacheKey = buildCacheKey(baseUrl, lang);
+  const existing = readRawReviewOutbox();
+  const nextItem = {
+    cacheKey,
+    url: baseUrl,
+    lang,
+    id,
+    word,
+    repetition,
+    interval,
+    easeFactor,
+    nextReviewDate,
+    lastReviewedAt,
+    quality,
+    queuedAt: Date.now(),
+  };
+  const filtered = existing.filter(
+    (entry) => !(entry && entry.cacheKey === cacheKey && entry.id === id)
+  );
+  filtered.push(nextItem);
+  writeRawReviewOutbox(filtered);
+  return filtered.filter((item) => item.cacheKey === cacheKey);
+}
+
+export function removeReviewOutboxItem({ id, lang = getCurrentLang(), url } = {}) {
+  const baseUrl = url !== undefined ? String(url).trim() : getApiUrl();
+  if (!baseUrl || !id) return [];
+  const cacheKey = buildCacheKey(baseUrl, lang);
+  const existing = readRawReviewOutbox();
+  const next = existing.filter(
+    (entry) => !(entry && entry.cacheKey === cacheKey && entry.id === id)
+  );
+  if (next.length !== existing.length) {
+    writeRawReviewOutbox(next);
+  }
+  return next.filter((item) => item.cacheKey === cacheKey);
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function flushReviewOutbox({
+  lang = getCurrentLang(),
+  url,
+  onItemSynced,
+} = {}) {
+  const baseUrl = url !== undefined ? String(url).trim() : getApiUrl();
+  if (!baseUrl) {
+    return { synced: 0, remaining: 0, lastError: null };
+  }
+  const cacheKey = buildCacheKey(baseUrl, lang);
+  if (inflightOutboxFlushes.has(cacheKey)) {
+    return inflightOutboxFlushes.get(cacheKey);
+  }
+
+  const promise = (async () => {
+    const queue = getPendingReviewOutbox({ lang, url: baseUrl });
+    if (queue.length === 0) {
+      return { synced: 0, remaining: 0, lastError: null };
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { synced: 0, remaining: queue.length, lastError: null };
+    }
+
+    let synced = 0;
+    let lastError = null;
+
+    for (const item of queue) {
+      let attempt = 0;
+      const maxAttempts = 2;
+      let succeeded = false;
+
+      while (attempt < maxAttempts && !succeeded) {
+        attempt += 1;
+        try {
+          await updateReview({
+            id: item.id,
+            repetition: item.repetition,
+            interval: item.interval,
+            easeFactor: item.easeFactor,
+            nextReviewDate: item.nextReviewDate,
+            lastReviewedAt: item.lastReviewedAt,
+            quality: item.quality,
+            lang: item.lang,
+            url: item.url || baseUrl,
+          });
+          removeReviewOutboxItem({ id: item.id, lang: item.lang, url: item.url || baseUrl });
+          synced += 1;
+          succeeded = true;
+          onItemSynced?.(item);
+        } catch (err) {
+          lastError = err;
+          if (err?.code === 'UNAUTHORIZED') {
+            // Keep pending items intact until user re-authenticates
+            return {
+              synced,
+              remaining: getPendingReviewOutbox({ lang, url: baseUrl }).length,
+              lastError,
+            };
+          }
+          if (err?.code === 'LOCK_TIMEOUT' && attempt < maxAttempts) {
+            await sleepMs(600 * attempt);
+            continue;
+          }
+          if (!isRetryableSyncError(err)) {
+            // Drop permanently failing ops (e.g. NOT_FOUND / BAD_REQUEST / FORBIDDEN) so the queue cannot stall forever
+            removeReviewOutboxItem({
+              id: item.id,
+              lang: item.lang,
+              url: item.url || baseUrl,
+            });
+            break;
+          }
+          break;
+        }
+      }
+    }
+
+    return {
+      synced,
+      remaining: getPendingReviewOutbox({ lang, url: baseUrl }).length,
+      lastError,
+    };
+  })().finally(() => {
+    inflightOutboxFlushes.delete(cacheKey);
+  });
+
+  inflightOutboxFlushes.set(cacheKey, promise);
+  return promise;
 }
 
 /**
@@ -612,7 +831,7 @@ export async function editWord({
 /**
  * Delete a word by id.
  */
-export async function deleteWord({ id, lang = getCurrentLang() }) {
+export async function deleteWord({ id, lang = getCurrentLang(), keepalive = false }) {
   const baseUrl = requireApiUrl();
   const json = await postGas(
     {
@@ -620,7 +839,9 @@ export async function deleteWord({ id, lang = getCurrentLang() }) {
       lang,
       id,
     },
-    baseUrl
+    baseUrl,
+    undefined,
+    { keepalive }
   );
   const deletedId = json.deletedId || id;
   const cacheKey = buildCacheKey(baseUrl, lang);
@@ -669,4 +890,133 @@ export async function backfillPartOfSpeech({
   }
 
   return result;
+}
+
+/**
+ * Fetch aggregated learning statistics (`GET_STATS`) from GAS backend when supported.
+ * Returns `null` gracefully on older GAS deployments that do not implement `GET_STATS`.
+ */
+export async function getStats({
+  lang = getCurrentLang(),
+  days = 90,
+  url,
+} = {}) {
+  const baseUrl = requireApiUrl(url);
+  try {
+    const json = await postGas(
+      {
+        action: 'GET_STATS',
+        lang,
+        days,
+        clientToday: getTodayDateString(),
+      },
+      baseUrl
+    );
+    return json.data || null;
+  } catch (err) {
+    if (err?.code === 'UNAUTHORIZED') {
+      throw err;
+    }
+    return null;
+  }
+}
+
+/**
+ * Bulk-import words preferring `BATCH_SYNC` when supported by GAS,
+ * with automatic fallback to sequential `addWord()` on older deployments.
+ */
+export async function batchAddWords({
+  items = [],
+  lang = getCurrentLang(),
+  url,
+  onProgress,
+} = {}) {
+  const baseUrl = requireApiUrl(url);
+  const validItems = (Array.isArray(items) ? items : [])
+    .map((item) => ({
+      word: cleanWordText(item?.word),
+      meaning: String(item?.meaning || '').trim(),
+      context: String(item?.context || '').trim(),
+      phonetic: String(item?.phonetic || '').trim(),
+      partOfSpeech: String(item?.partOfSpeech || '').trim(),
+      sourceUrl: String(item?.sourceUrl || '').trim(),
+    }))
+    .filter((item) => Boolean(item.word));
+
+  if (validItems.length === 0) {
+    return { addedWords: [], failedCount: 0, usedBatch: false };
+  }
+
+  const cacheKey = buildCacheKey(baseUrl, lang);
+  const addedWords = [];
+  let failedCount = 0;
+
+  // Try BATCH_SYNC in chunks of 50 first
+  try {
+    const CHUNK_SIZE = 50;
+    let processed = 0;
+    for (let i = 0; i < validItems.length; i += CHUNK_SIZE) {
+      const chunk = validItems.slice(i, i + CHUNK_SIZE);
+      const ops = chunk.map((item, idx) => ({
+        clientOpId: `imp-${Date.now()}-${i + idx}`,
+        type: 'ADD',
+        payload: item,
+      }));
+      const json = await postGas(
+        {
+          action: 'BATCH_SYNC',
+          lang,
+          clientToday: getTodayDateString(),
+          ops,
+        },
+        baseUrl
+      );
+      const results = Array.isArray(json?.data?.results)
+        ? json.data.results
+        : Array.isArray(json?.results)
+          ? json.results
+          : [];
+      for (const res of results) {
+        if (res?.ok && res.word) {
+          addedWords.push(res.word);
+        } else if (!res?.ok) {
+          failedCount += 1;
+        }
+      }
+      processed += chunk.length;
+      onProgress?.(processed, validItems.length);
+    }
+
+    if (addedWords.length > 0) {
+      mutateWordsCache(cacheKey, (words) => {
+        const existingKeys = new Set(words.map((w) => normalizeWordKey(w.word)));
+        const existingIds = new Set(words.map((w) => w.id));
+        const uniqueAdded = addedWords.filter(
+          (w) => !existingIds.has(w.id) && !existingKeys.has(normalizeWordKey(w.word))
+        );
+        return [...uniqueAdded, ...words];
+      });
+    }
+
+    return { addedWords, failedCount, usedBatch: true };
+  } catch (err) {
+    if (err?.code === 'UNAUTHORIZED') {
+      throw err;
+    }
+    // Fallback to sequential addWord() if backend does not support BATCH_SYNC
+  }
+
+  let processed = 0;
+  for (const item of validItems) {
+    try {
+      const saved = await addWord({ ...item, lang });
+      if (saved) addedWords.push(saved);
+    } catch {
+      failedCount += 1;
+    }
+    processed += 1;
+    onProgress?.(processed, validItems.length);
+  }
+
+  return { addedWords, failedCount, usedBatch: false };
 }

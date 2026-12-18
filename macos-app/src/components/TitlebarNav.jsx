@@ -1,4 +1,5 @@
 import {
+  BarChart3,
   BookOpen,
   Cloud,
   HardDrive,
@@ -32,6 +33,7 @@ export default function TitlebarNav({
   const tabs = [
     { id: 'review', label: t.review, icon: BookOpen, badge: dueCount > 0 ? dueCount : null },
     { id: 'list', label: t.list, icon: List },
+    { id: 'stats', label: t.stats, icon: BarChart3 },
     { id: 'settings', label: t.settings, icon: Settings },
   ];
 

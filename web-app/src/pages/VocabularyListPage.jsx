@@ -6,11 +6,25 @@ import {
   useRef,
   useState,
 } from 'react';
-import { AlertCircle, CheckCircle2, Loader2, Palette, RefreshCw, Search, Sparkles, Undo2 } from 'lucide-react';
-import { LayoutGroup, m } from 'motion/react';
+import {
+  AlertCircle,
+  ArrowUpDown,
+  CheckCircle2,
+  Loader2,
+  Palette,
+  Plus,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Undo2,
+} from 'lucide-react';
+import AddWordModal from '../components/AddWordModal';
+import ImportExportModal from '../components/ImportExportModal';
 import WordTable from '../components/WordTable';
 import {
+  addWord,
   backfillPartOfSpeech,
+  batchAddWords,
   cleanWordText,
   deleteWord,
   editWord,
@@ -18,7 +32,9 @@ import {
   getWordsCacheMeta,
   normalizeWordKey,
 } from '../utils/api';
-import { isWordDue } from '../utils/sm2';
+import { subscribeExtensionReviewUpdated } from '../utils/extensionBridge';
+import { parsePartOfSpeech } from '../utils/partOfSpeech';
+import { getTodayDateString, isWordDue } from '../utils/sm2';
 import { formatCacheAge, getTranslations } from '../utils/i18n';
 import {
   ROLE_ORDER,
@@ -35,21 +51,29 @@ export default function VocabularyListPage({
 }) {
   const [words, setWords] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterMode, setFilterMode] = useState('all'); // 'all' | 'due'
+  const [filterMode, setFilterMode] = useState('all'); // 'all' | 'due' | 'overdue' | 'new' | 'learning' | 'mastered'
+  const [posFilter, setPosFilter] = useState('all'); // 'all' | 'n' | 'v' | 'adj' | 'adv' | 'other'
+  const [sortBy, setSortBy] = useState('newest'); // 'newest' | 'dueSoon' | 'az'
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [pendingDelete, setPendingDelete] = useState(null);
   const [backfillState, setBackfillState] = useState(null); // null | { running, done, total, updated, notice }
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [importExportOpen, setImportExportOpen] = useState(false);
+  const [addedNotice, setAddedNotice] = useState('');
   const [showStructure, setShowStructure] = useState(() =>
     getShowSentenceStructure()
   );
   const deleteTimerRef = useRef(null);
   const pendingDeleteRef = useRef(null);
+  const addedNoticeTimerRef = useRef(null);
 
-  const t = getTranslations(uiLang).list;
-  const structT = getTranslations(uiLang).sentenceStructure;
+  const translations = getTranslations(uiLang);
+  const t = translations.list;
+  const importExportT = translations.importExport;
+  const structT = translations.sentenceStructure;
   const loadErrRef = useRef(t.loadErr);
   loadErrRef.current = t.loadErr;
   const wordsRef = useRef(words);
@@ -72,6 +96,11 @@ export default function VocabularyListPage({
           lang: currentLang,
           dueOnly: false,
           forceRefresh,
+          onRevalidated: (freshData) => {
+            setWords(freshData);
+            const meta = getWordsCacheMeta({ lang: currentLang });
+            setLastSyncedAt(meta?.updatedAt || Date.now());
+          },
         });
         setWords(data);
         const meta = getWordsCacheMeta({ lang: currentLang });
@@ -89,10 +118,37 @@ export default function VocabularyListPage({
     loadAllWords();
   }, [loadAllWords]);
 
-  const dueCount = useMemo(
-    () => words.filter((w) => isWordDue(w)).length,
-    [words]
-  );
+  // Sync live updates when user rates a word in the Chrome Extension popup
+  useEffect(() => {
+    if (!apiUrl) return;
+    return subscribeExtensionReviewUpdated(({ id, patch }) => {
+      if (!id || !patch) return;
+      setWords((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+      );
+    });
+  }, [apiUrl]);
+
+  const filterCounts = useMemo(() => {
+    const today = getTodayDateString();
+    let due = 0;
+    let overdue = 0;
+    let newWords = 0;
+    let learning = 0;
+    let mastered = 0;
+    for (const w of words) {
+      if (isWordDue(w)) due += 1;
+      const nextDate = String(w.nextReviewDate || '').slice(0, 10);
+      if (nextDate && nextDate < today) overdue += 1;
+      const rep = Number(w.repetition) || 0;
+      const interval = Number(w.interval) || 0;
+      if (rep === 0) newWords += 1;
+      else if (interval >= 21) mastered += 1;
+      else learning += 1;
+    }
+    return { due, overdue, newWords, learning, mastered };
+  }, [words]);
+  const dueCount = filterCounts.due;
 
   const isEnglishSheet = useMemo(() => {
     const l = String(currentLang || '').trim().toLowerCase();
@@ -109,10 +165,42 @@ export default function VocabularyListPage({
 
   const filteredWords = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
-    return words.filter((item) => {
+    const today = getTodayDateString();
+    const CORE_POS = new Set(['n', 'v', 'adj', 'adv']);
+
+    const list = words.filter((item) => {
       if (filterMode === 'due' && !isWordDue(item)) {
         return false;
       }
+      if (filterMode === 'overdue') {
+        const nextDate = String(item.nextReviewDate || '').slice(0, 10);
+        if (!nextDate || nextDate >= today) return false;
+      }
+      if (filterMode === 'new' && (Number(item.repetition) || 0) !== 0) {
+        return false;
+      }
+      if (filterMode === 'learning') {
+        const rep = Number(item.repetition) || 0;
+        const interval = Number(item.interval) || 0;
+        if (rep === 0 || interval >= 21) return false;
+      }
+      if (filterMode === 'mastered') {
+        const rep = Number(item.repetition) || 0;
+        const interval = Number(item.interval) || 0;
+        if (rep === 0 || interval < 21) return false;
+      }
+
+      if (posFilter !== 'all') {
+        const tags = parsePartOfSpeech(item.partOfSpeech);
+        if (posFilter === 'other') {
+          if (tags.length > 0 && tags.some((tag) => CORE_POS.has(tag))) {
+            return false;
+          }
+        } else if (!tags.includes(posFilter)) {
+          return false;
+        }
+      }
+
       if (!q) return true;
       return (
         String(item.word || '').toLowerCase().includes(q) ||
@@ -122,7 +210,29 @@ export default function VocabularyListPage({
         String(item.context || '').toLowerCase().includes(q)
       );
     });
-  }, [words, deferredSearchQuery, filterMode]);
+
+    if (sortBy === 'az') {
+      return [...list].sort((a, b) =>
+        String(a.word || '').localeCompare(String(b.word || ''), undefined, {
+          sensitivity: 'base',
+        })
+      );
+    }
+    if (sortBy === 'dueSoon') {
+      return [...list].sort((a, b) => {
+        const da = String(a.nextReviewDate || '0000-00-00').slice(0, 10);
+        const db = String(b.nextReviewDate || '0000-00-00').slice(0, 10);
+        return da.localeCompare(db);
+      });
+    }
+    // 'newest': sort by createdAt desc if present, preserving relative order otherwise
+    return [...list].sort((a, b) => {
+      const ca = String(a.createdAt || '');
+      const cb = String(b.createdAt || '');
+      if (ca === cb) return 0;
+      return cb.localeCompare(ca);
+    });
+  }, [words, deferredSearchQuery, filterMode, posFilter, sortBy]);
 
   const handleBackfillPos = useCallback(async () => {
     if (!apiUrl || !isEnglishSheet || backfillState?.running) return;
@@ -266,8 +376,41 @@ export default function VocabularyListPage({
     }
   }, [commitDelete]);
 
+  // Keyboard shortcut: press N to open Quick Add Word modal
   useEffect(() => {
-    return () => {
+    if (!apiUrl) return;
+    const onKeyDown = (e) => {
+      if (addModalOpen || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key.toLowerCase() !== 'n') return;
+      const tag = e.target?.tagName?.toLowerCase();
+      if (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        e.target?.isContentEditable
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setAddModalOpen(true);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [apiUrl, addModalOpen]);
+
+  // Warn before closing tab if a 5.5s delete undo window is still pending
+  useEffect(() => {
+    if (!pendingDelete) return;
+    const handleBeforeUnload = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [pendingDelete]);
+
+  useEffect(() => {
+    const flushDeleteForExit = () => {
       if (deleteTimerRef.current !== null) {
         clearTimeout(deleteTimerRef.current);
         deleteTimerRef.current = null;
@@ -275,10 +418,88 @@ export default function VocabularyListPage({
       const entry = pendingDeleteRef.current;
       if (entry) {
         pendingDeleteRef.current = null;
-        deleteWord({ id: entry.item.id, lang: entry.lang }).catch(() => {});
+        deleteWord({ id: entry.item.id, lang: entry.lang, keepalive: true }).catch(() => {});
       }
     };
+
+    window.addEventListener('pagehide', flushDeleteForExit);
+    return () => {
+      window.removeEventListener('pagehide', flushDeleteForExit);
+      if (addedNoticeTimerRef.current !== null) {
+        clearTimeout(addedNoticeTimerRef.current);
+        addedNoticeTimerRef.current = null;
+      }
+      flushDeleteForExit();
+    };
   }, []);
+
+  const handleImportWords = useCallback(
+    async (items, onProgress) => {
+      setActionError('');
+      const { addedWords, failedCount } = await batchAddWords({
+        items,
+        lang: currentLang,
+        onProgress,
+      });
+      if (addedWords.length > 0) {
+        setWords((prev) => {
+          const existingKeys = new Set(prev.map((w) => normalizeWordKey(w.word)));
+          const existingIds = new Set(prev.map((w) => w.id));
+          const fresh = addedWords.filter(
+            (w) => !existingIds.has(w.id) && !existingKeys.has(normalizeWordKey(w.word))
+          );
+          return [...fresh, ...prev];
+        });
+      }
+      setAddedNotice(importExportT.importDoneNotice(addedWords.length, failedCount));
+      if (addedNoticeTimerRef.current !== null) {
+        clearTimeout(addedNoticeTimerRef.current);
+      }
+      addedNoticeTimerRef.current = setTimeout(() => {
+        addedNoticeTimerRef.current = null;
+        setAddedNotice('');
+      }, 5000);
+    },
+    [currentLang, importExportT]
+  );
+
+  const handleAddWord = useCallback(
+    async ({ word, meaning, context, partOfSpeech, phonetic }) => {
+      setActionError('');
+      try {
+        const saved = await addWord({
+          word,
+          meaning,
+          context,
+          partOfSpeech,
+          phonetic,
+          lang: currentLang,
+        });
+        if (saved) {
+          const savedKey = normalizeWordKey(saved.word);
+          setWords((prev) =>
+            prev.some(
+              (item) =>
+                item.id === saved.id || normalizeWordKey(item.word) === savedKey
+            )
+              ? prev
+              : [saved, ...prev]
+          );
+          setAddedNotice(t.addSuccessNotice(saved.word || word));
+          if (addedNoticeTimerRef.current !== null) {
+            clearTimeout(addedNoticeTimerRef.current);
+          }
+          addedNoticeTimerRef.current = setTimeout(() => {
+            addedNoticeTimerRef.current = null;
+            setAddedNotice('');
+          }, 4000);
+        }
+      } catch (err) {
+        throw new Error(t.addErr(err.message));
+      }
+    },
+    [currentLang, t]
+  );
 
   const handleUndoDelete = useCallback(() => {
     if (deleteTimerRef.current !== null) {
@@ -338,6 +559,32 @@ export default function VocabularyListPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {apiUrl && (
+            <>
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(true)}
+                title={t.addWordShortcutTitle}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-3 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.addWordBtn}</span>
+                <kbd className="hidden rounded bg-blue-600/90 px-1 py-0.5 font-mono text-[10px] text-blue-50 sm:inline">
+                  N
+                </kbd>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setImportExportOpen(true)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-medium text-stone-700 shadow-2xs transition-colors hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-blue-700"
+              >
+                <ArrowUpDown className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                <span>{t.importExportBtn}</span>
+              </button>
+            </>
+          )}
+
           {isEnglishSheet && apiUrl && (missingPosCount > 0 || backfillState?.running) && (
             <button
               type="button"
@@ -377,6 +624,26 @@ export default function VocabularyListPage({
         </div>
       </div>
 
+      {addedNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs font-medium text-emerald-900"
+        >
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+            {addedNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setAddedNotice('')}
+            className="cursor-pointer rounded px-1.5 py-0.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {backfillState?.notice && !backfillState.running && (
         <div
           role="status"
@@ -415,85 +682,103 @@ export default function VocabularyListPage({
         </div>
       )}
 
-      {/* Search & Filter */}
+      {/* Search, Sort & Filters */}
       {apiUrl && (
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="relative flex-1 sm:max-w-md">
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-stone-500"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t.searchPlaceholder}
-              aria-label={t.searchAria}
-              className="w-full rounded-xl border border-stone-200 bg-white py-2.5 pr-3 pl-9 text-sm text-stone-900 shadow-2xs placeholder:text-stone-500 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
-            />
+        <div className="space-y-2.5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative flex-1 sm:max-w-md">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-stone-500"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t.searchPlaceholder}
+                aria-label={t.searchAria}
+                className="w-full rounded-xl border border-stone-200 bg-white py-2.5 pr-3 pl-9 text-sm text-stone-900 shadow-2xs placeholder:text-stone-500 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 self-start">
+              {isEnglishSheet && (
+                <>
+                  <select
+                    value={posFilter}
+                    onChange={(e) => setPosFilter(e.target.value)}
+                    aria-label={t.posFilterAria}
+                    className="nw-select nw-select-sm shadow-2xs"
+                  >
+                    <option value="all">{t.posAll}</option>
+                    <option value="n">{t.posNoun}</option>
+                    <option value="v">{t.posVerb}</option>
+                    <option value="adj">{t.posAdj}</option>
+                    <option value="adv">{t.posAdv}</option>
+                    <option value="other">{t.posOther}</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShowStructure((prev) => setShowSentenceStructure(!prev))
+                    }
+                    aria-pressed={showStructure}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                      showStructure
+                        ? 'border-blue-200 bg-blue-50 text-blue-800'
+                        : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50 hover:text-stone-900'
+                    }`}
+                  >
+                    <Palette className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t.structureToggleLabel}</span>
+                  </button>
+                </>
+              )}
+
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+                aria-label={t.sortAria}
+                className="nw-select nw-select-sm shadow-2xs"
+              >
+                <option value="newest">{t.sortNewest}</option>
+                <option value="dueSoon">{t.sortDueSoon}</option>
+                <option value="az">{t.sortAZ}</option>
+              </select>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 self-start">
-            {isEnglishSheet && (
-              <button
-                type="button"
-                onClick={() =>
-                  setShowStructure((prev) => setShowSentenceStructure(!prev))
-                }
-                aria-pressed={showStructure}
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
-                  showStructure
-                    ? 'border-blue-200 bg-blue-50 text-blue-800'
-                    : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50 hover:text-stone-900'
-                }`}
-              >
-                <Palette className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t.structureToggleLabel}</span>
-              </button>
-            )}
-
-            <LayoutGroup id="nw-list-filter">
-              <div
-                role="group"
-                aria-label={t.filterGroupAria}
-                className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 shadow-2xs"
-              >
-                {[
-                  { value: 'all', label: t.filterAll(words.length) },
-                  { value: 'due', label: t.filterDue(dueCount) },
-                ].map((opt) => {
-                  const active = filterMode === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => setFilterMode(opt.value)}
-                      aria-pressed={active}
-                      className={`relative cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
-                        active
-                          ? 'text-white'
-                          : 'text-stone-700 hover:text-stone-900'
-                      }`}
-                    >
-                      {active && (
-                        <m.span
-                          layoutId="nw-list-filter-pill"
-                          transition={{
-                            type: 'spring',
-                            stiffness: 460,
-                            damping: 34,
-                            mass: 0.75,
-                          }}
-                          className="absolute inset-0 rounded-lg bg-blue-700 shadow-2xs"
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span className="relative z-10">{opt.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </LayoutGroup>
+          <div
+            role="group"
+            aria-label={t.filterGroupAria}
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {[
+              { value: 'all', label: t.filterAll(words.length) },
+              { value: 'due', label: t.filterDue(filterCounts.due) },
+              { value: 'overdue', label: t.filterOverdue(filterCounts.overdue) },
+              { value: 'new', label: t.filterNew(filterCounts.newWords) },
+              { value: 'learning', label: t.filterLearning(filterCounts.learning) },
+              { value: 'mastered', label: t.filterMastered(filterCounts.mastered) },
+            ].map((opt) => {
+              const active = filterMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setFilterMode(opt.value)}
+                  aria-pressed={active}
+                  className={`cursor-pointer rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                    active
+                      ? 'border-blue-700 bg-blue-700 text-white shadow-2xs'
+                      : 'border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -572,8 +857,28 @@ export default function VocabularyListPage({
           lang={currentLang}
           uiLang={uiLang}
           showStructure={isEnglishSheet && showStructure}
+          resetScrollKey={`${filterMode}:${posFilter}:${sortBy}:${deferredSearchQuery}:${currentLang}`}
         />
       )}
+
+      <AddWordModal
+        open={addModalOpen}
+        onClose={() => setAddModalOpen(false)}
+        onSubmit={handleAddWord}
+        existingWords={words}
+        t={t}
+      />
+
+      <ImportExportModal
+        open={importExportOpen}
+        onClose={() => setImportExportOpen(false)}
+        allWords={words}
+        filteredWords={filteredWords}
+        lang={currentLang}
+        onImportWords={handleImportWords}
+        t={importExportT}
+        closeAria={t.addCloseAria}
+      />
     </div>
   );
 }

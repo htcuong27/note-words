@@ -1,9 +1,9 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-serif: "Source Serif 4", ui-serif, Georgia, Cambria, serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-serif: ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 :root {
@@ -69,6 +69,216 @@ body {
 
 .validated-input:user-invalid + .field-error-msg {
   display: flex;
+}
+
+/* ========================================================================== *
+ * Branded Select Controls (.nw-select)
+ * Fallback: appearance:none + custom chevron + theme-safe <option> colors.
+ * Progressive enhancement: appearance:base-select + ::picker(select).
+ * ========================================================================== */
+.nw-select {
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  background-color: var(--nw-surface);
+  color: var(--nw-ink);
+  border: 1px solid #d6d3d1;
+  border-radius: 0.75rem;
+  padding-block: 0.5rem;
+  padding-inline: 0.75rem 2rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2357534e' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.6rem center;
+  background-size: 0.875rem 0.875rem;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.nw-select:hover:not(:disabled) {
+  border-color: #a8a29e;
+  background-color: #fcfaf7;
+}
+
+.nw-select:focus-visible {
+  outline: none;
+  border-color: var(--nw-accent);
+  box-shadow: 0 0 0 3px rgb(29 78 216 / 0.18);
+}
+
+.nw-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.nw-select option {
+  background-color: var(--nw-surface);
+  color: var(--nw-ink);
+}
+
+@supports (appearance: base-select) {
+  .nw-select,
+  .nw-select::picker(select) {
+    appearance: base-select;
+  }
+
+  .nw-select {
+    background-image: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding-inline-end: 0.65rem;
+  }
+
+  .nw-select::picker-icon {
+    content: "";
+    width: 0.875rem;
+    height: 0.875rem;
+    flex-shrink: 0;
+    margin-inline-start: auto;
+    background-color: var(--nw-ink-muted);
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    mask-repeat: no-repeat;
+    mask-position: center;
+    mask-size: contain;
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .nw-select:open::picker-icon {
+    transform: rotate(180deg);
+  }
+
+  .nw-select::picker(select) {
+    background-color: var(--nw-surface);
+    color: var(--nw-ink);
+    border: 1px solid var(--nw-border);
+    border-radius: 0.75rem;
+    padding: 0.25rem;
+    margin-block: 0.25rem;
+    min-inline-size: anchor-size(width);
+    box-shadow: 0 10px 25px -5px rgb(28 25 23 / 0.16), 0 4px 10px -4px rgb(28 25 23 / 0.08);
+    opacity: 1;
+    transform: translateY(0);
+    transition: opacity 140ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1), display 140ms allow-discrete, overlay 140ms allow-discrete;
+  }
+
+  .nw-select option {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.4rem 0.6rem;
+    border-radius: 0.5rem;
+    font-size: 0.75rem;
+    line-height: 1rem;
+    font-weight: 500;
+    color: var(--nw-ink);
+    background-color: transparent;
+    cursor: pointer;
+    transition: background-color 110ms ease, color 110ms ease;
+  }
+
+  .nw-select option:hover,
+  .nw-select option:focus-visible {
+    background-color: var(--nw-surface-muted);
+    outline: none;
+  }
+
+  .nw-select option:checked {
+    background-color: #eff6ff;
+    color: #1d4ed8;
+    font-weight: 600;
+  }
+
+  .nw-select option::checkmark {
+    order: 1;
+    margin-inline-start: auto;
+    color: var(--nw-accent);
+    font-size: 0.85em;
+  }
+}
+
+@starting-style {
+  .nw-select:open::picker(select) {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nw-select::picker-icon,
+  .nw-select::picker(select) {
+    transition: none;
+  }
+}
+
+@keyframes nw-view-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes nw-view-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes nw-reveal-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes nw-caught-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.55) rotate(-15deg);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.nw-view-in-left {
+  animation: nw-view-in-left 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nw-view-in-right {
+  animation: nw-view-in-right 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nw-reveal-in {
+  animation: nw-reveal-in 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nw-caught-icon {
+  animation: nw-caught-pop 380ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nw-view-in-left,
+  .nw-view-in-right,
+  .nw-reveal-in,
+  .nw-caught-icon {
+    animation: none;
+  }
 }
 
 @media (forced-colors: active) {

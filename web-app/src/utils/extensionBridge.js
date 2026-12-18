@@ -96,3 +96,55 @@ export function subscribeExtensionUiLang({ onState, onChanged } = {}) {
   window.addEventListener('message', handleMessage);
   return () => window.removeEventListener('message', handleMessage);
 }
+
+/**
+ * Subscribe to review updates pushed from the Chrome Extension popup (`EXT_REVIEW_UPDATED`).
+ * Normalizes both flat payloads (`{ id, word: "ephemeral", repetition, interval, ... }`)
+ * and nested payloads (`{ id, patch | sm2 | word: { ... } }`) into `{ id, patch, sheetLang, ... }`.
+ * Returns an unsubscribe function.
+ */
+export function subscribeExtensionReviewUpdated(onReviewUpdated) {
+  if (typeof window === 'undefined' || typeof onReviewUpdated !== 'function') {
+    return () => {};
+  }
+
+  const handleMessage = (event) => {
+    if (event.source !== window) return;
+    const data = event.data;
+    if (!data || data.source !== EXT_SOURCE) return;
+    if (data.type !== 'EXT_REVIEW_UPDATED') return;
+
+    const payload =
+      data.payload && typeof data.payload === 'object' ? data.payload : data;
+    const wordObj =
+      payload?.word && typeof payload.word === 'object' ? payload.word : null;
+    const id = String(payload?.id || wordObj?.id || '').trim();
+    if (!id) return;
+
+    const sm2Source = payload?.patch || payload?.sm2 || wordObj || payload;
+    const patch = {};
+    if (sm2Source && typeof sm2Source === 'object') {
+      if (sm2Source.repetition !== undefined) patch.repetition = sm2Source.repetition;
+      if (sm2Source.interval !== undefined) patch.interval = sm2Source.interval;
+      if (sm2Source.easeFactor !== undefined) patch.easeFactor = sm2Source.easeFactor;
+      if (sm2Source.nextReviewDate !== undefined) {
+        patch.nextReviewDate = sm2Source.nextReviewDate;
+      }
+      if (sm2Source.lastReviewedAt !== undefined) {
+        patch.lastReviewedAt = sm2Source.lastReviewedAt;
+      }
+    }
+
+    if (Object.keys(patch).length === 0) return;
+
+    onReviewUpdated({
+      ...payload,
+      id,
+      patch,
+      sheetLang: String(payload?.sheetLang || payload?.lang || '').trim(),
+    });
+  };
+
+  window.addEventListener('message', handleMessage);
+  return () => window.removeEventListener('message', handleMessage);
+}

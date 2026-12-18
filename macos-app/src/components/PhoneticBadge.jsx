@@ -14,6 +14,22 @@ function setCacheEntry(key, value) {
   phoneticCache.set(key, value);
 }
 
+export function getCachedPhoneticIpa(ipa) {
+  const trimmed = String(ipa || '').trim();
+  if (!trimmed) return null;
+  return phoneticCache.get(`ipa:${trimmed}`) ?? null;
+}
+
+export function primePhoneticCache(batchMap) {
+  if (!batchMap || typeof batchMap !== 'object') return;
+  for (const [ipa, info] of Object.entries(batchMap)) {
+    const trimmed = String(ipa || '').trim();
+    if (trimmed && info) {
+      setCacheEntry(`ipa:${trimmed}`, info);
+    }
+  }
+}
+
 export default function PhoneticBadge({
   word,
   phonetic = '',

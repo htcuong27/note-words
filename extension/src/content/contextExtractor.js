@@ -19,6 +19,22 @@ const BLOCK_TAGS = new Set([
   'FIGCAPTION',
 ]);
 
+let sentenceSegmenter = null;
+
+function getSentenceSegmenter() {
+  if (sentenceSegmenter !== null) return sentenceSegmenter;
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+      sentenceSegmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
+      return sentenceSegmenter;
+    }
+  } catch {
+    // Fallback to regex below
+  }
+  sentenceSegmenter = false;
+  return false;
+}
+
 export function isEditableTarget(target) {
   if (!target || !(target instanceof Element)) return false;
   const tag = target.tagName.toLowerCase();
@@ -30,6 +46,83 @@ export function cleanSelectedWord(raw) {
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function collapseWhitespace(raw) {
+  return String(raw || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Compute the selection's start offset in the collapsed textContent of `container`
+ * without triggering synchronous layout reflow (`innerText`).
+ */
+function getSelectionOffsetInContainer(container, range) {
+  if (!container || !range) return -1;
+  try {
+    const preRange = document.createRange();
+    preRange.selectNodeContents(container);
+    preRange.setEnd(range.startContainer, range.startOffset);
+    const rawPrefix = preRange.toString();
+    const cleanedPrefix = rawPrefix
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\s+/g, ' ')
+      .trimStart();
+    return cleanedPrefix.length;
+  } catch {
+    return -1;
+  }
+}
+
+function segmentSentencesWithRanges(text) {
+  const segmenter = getSentenceSegmenter();
+  if (segmenter) {
+    const segments = [];
+    for (const seg of segmenter.segment(text)) {
+      const trimmed = seg.segment.trim();
+      if (!trimmed) continue;
+      const leadSpaces = seg.segment.length - seg.segment.trimStart().length;
+      const start = seg.index + leadSpaces;
+      segments.push({
+        text: trimmed,
+        start,
+        end: start + trimmed.length,
+      });
+    }
+    if (segments.length > 0) return segments;
+  }
+
+  // Fallback regex avoiding common decimal/abbreviation splits where possible
+  const segments = [];
+  const regex = /[^.!?]+(?:[.!?]+(?=\s|$)|$)/g;
+  let match;
+  while ((match = regex.exec(text)) !== null) {
+    const raw = match[0];
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const leadSpaces = raw.length - raw.trimStart().length;
+    const start = match.index + leadSpaces;
+    segments.push({
+      text: trimmed,
+      start,
+      end: start + trimmed.length,
+    });
+  }
+  return segments.length > 0
+    ? segments
+    : [{ text, start: 0, end: text.length }];
+}
+
+function sliceAroundOffset(text, offset, wordLen) {
+  const safeOffset = Math.max(0, Math.min(offset, text.length));
+  const half = Math.floor((MAX_CONTEXT_LENGTH - wordLen) / 2);
+  const start = Math.max(0, safeOffset - half);
+  const end = Math.min(text.length, safeOffset + wordLen + half);
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < text.length ? '…' : '';
+  return `${prefix}${text.slice(start, end).trim()}${suffix}`;
 }
 
 export function extractContext(selection, selectedWord) {
@@ -46,45 +139,50 @@ export function extractContext(selection, selectedWord) {
     blockEl = blockEl.parentElement;
   }
 
-  const rawText = (
-    (blockEl && blockEl.innerText) ||
-    (node && node.textContent) ||
-    ''
-  )
-    .replace(/\s+/g, ' ')
-    .trim();
-
+  const container = blockEl || node;
+  const rawText = collapseWhitespace(container ? container.textContent : '');
   if (!rawText) return selectedWord;
 
-  const sentences = rawText.match(/[^.!?]+[.!?]+|[^.!?]+$/g);
-  const lowerWord = selectedWord.toLowerCase();
+  const selectionOffset = getSelectionOffsetInContainer(container, range);
+  const segments = segmentSentencesWithRanges(rawText);
+
+  let matched = null;
+  if (selectionOffset >= 0) {
+    matched =
+      segments.find(
+        (seg) => selectionOffset >= seg.start && selectionOffset < seg.end
+      ) ||
+      segments.find(
+        (seg) => selectionOffset >= seg.start - 2 && selectionOffset <= seg.end + 2
+      );
+  }
+
+  if (!matched) {
+    const lowerWord = selectedWord.toLowerCase();
+    matched = segments.find((seg) => seg.text.toLowerCase().includes(lowerWord));
+  }
+
+  if (matched) {
+    if (matched.text.length <= MAX_CONTEXT_LENGTH) {
+      return matched.text;
+    }
+    const relOffset =
+      selectionOffset >= matched.start
+        ? selectionOffset - matched.start
+        : Math.max(0, matched.text.toLowerCase().indexOf(selectedWord.toLowerCase()));
+    return sliceAroundOffset(matched.text, relOffset, selectedWord.length);
+  }
 
   if (rawText.length <= MAX_CONTEXT_LENGTH) {
-    if (sentences && sentences.length > 1) {
-      const matched = sentences.find((s) => s.toLowerCase().includes(lowerWord));
-      if (matched) return matched.trim();
-    }
     return rawText;
   }
 
-  const sentenceList = sentences || [rawText];
-  const matchedSentence = sentenceList.find((s) =>
-    s.toLowerCase().includes(lowerWord)
-  );
-
-  if (matchedSentence && matchedSentence.trim().length <= MAX_CONTEXT_LENGTH) {
-    return matchedSentence.trim();
-  }
-
-  const idx = rawText.toLowerCase().indexOf(lowerWord);
-  if (idx === -1) {
+  const fallbackOffset =
+    selectionOffset >= 0
+      ? selectionOffset
+      : rawText.toLowerCase().indexOf(selectedWord.toLowerCase());
+  if (fallbackOffset === -1) {
     return rawText.slice(0, MAX_CONTEXT_LENGTH).trim() + '…';
   }
-
-  const half = Math.floor((MAX_CONTEXT_LENGTH - selectedWord.length) / 2);
-  const start = Math.max(0, idx - half);
-  const end = Math.min(rawText.length, idx + selectedWord.length + half);
-  const prefix = start > 0 ? '…' : '';
-  const suffix = end < rawText.length ? '…' : '';
-  return `${prefix}${rawText.slice(start, end).trim()}${suffix}`;
+  return sliceAroundOffset(rawText, fallbackOffset, selectedWord.length);
 }

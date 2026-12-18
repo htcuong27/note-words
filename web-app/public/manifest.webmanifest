@@ -1,0 +1,28 @@
+{
+  "name": "NoteWords — Sổ từ vựng thông minh",
+  "short_name": "NoteWords",
+  "description": "Personal vocabulary notebook with SM-2 spaced repetition, IPA stress cues, and active spelling practice.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F4",
+  "theme_color": "#1D4ED8",
+  "icons": [
+    {
+      "src": "/favicon-32x32.png",
+      "sizes": "32x32",
+      "type": "image/png"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

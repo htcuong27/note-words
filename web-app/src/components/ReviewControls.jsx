@@ -139,7 +139,7 @@ export default function ReviewControls({
             >
               <div className="flex items-center gap-1.5">
                 <span className="text-sm font-bold">{primaryLabel}</span>
-                <kbd className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[11px] font-semibold">
+                <kbd className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[11px] font-semibold dark:bg-black/30">
                   {opt.shortcut}
                 </kbd>
               </div>

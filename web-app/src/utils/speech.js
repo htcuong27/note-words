@@ -29,7 +29,9 @@ const LANG_GOOGLE_TTS_MAP = {
 const GOOGLE_TTS_MAX_CHARS = 180;
 const GOOGLE_TTS_START_TIMEOUT_MS = 1600;
 const VOICES_WAIT_TIMEOUT_MS = 280;
+const MAX_AUDIO_BLOB_CACHE = 40;
 
+const audioBlobCache = new Map(); // cacheKey -> objectUrl
 let voicesListenerAttached = false;
 let activeUtterance = null;
 let activeAudio = null;
@@ -213,24 +215,78 @@ function stopActiveAudio() {
   activeAudio = null;
 }
 
-function playGoogleTts(text, lang, token, { onStart, onEnd, onError } = {}) {
+async function getCachedTtsSrc(url) {
+  if (audioBlobCache.has(url)) {
+    const cachedUrl = audioBlobCache.get(url);
+    audioBlobCache.delete(url);
+    audioBlobCache.set(url, cachedUrl);
+    return cachedUrl;
+  }
+
+  if (typeof fetch !== 'function' || typeof URL === 'undefined' || !URL.createObjectURL) {
+    return url;
+  }
+
+  try {
+    const res = await fetch(url);
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok || !contentType.startsWith('audio/')) {
+      return '';
+    }
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) return '';
+    const objectUrl = URL.createObjectURL(blob);
+
+    while (audioBlobCache.size >= MAX_AUDIO_BLOB_CACHE) {
+      const oldestKey = audioBlobCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldestVal = audioBlobCache.get(oldestKey);
+      audioBlobCache.delete(oldestKey);
+      try {
+        URL.revokeObjectURL(oldestVal);
+      } catch {
+        // Ignore revoke errors
+      }
+    }
+
+    audioBlobCache.set(url, objectUrl);
+    return objectUrl;
+  } catch {
+    return '';
+  }
+}
+
+async function playGoogleTts(
+  text,
+  lang,
+  token,
+  { rate = 1, onStart, onEnd, onError } = {}
+) {
   if (
     typeof Audio === 'undefined' ||
     token !== speakToken ||
     text.length > GOOGLE_TTS_MAX_CHARS ||
     (typeof navigator !== 'undefined' && navigator.onLine === false)
   ) {
-    return Promise.resolve(false);
+    return false;
   }
 
   const url = buildGoogleTtsUrl(text, lang);
+  const audioSrc = await getCachedTtsSrc(url);
+  if (!audioSrc || token !== speakToken) {
+    return false;
+  }
 
   return new Promise((resolve) => {
     try {
       stopActiveAudio();
-      const audio = new Audio(url);
+      const audio = new Audio(audioSrc);
       audio.preload = 'auto';
       audio.volume = 1;
+      const safeRate = Number.isFinite(Number(rate))
+        ? Math.max(0.5, Math.min(2, Number(rate)))
+        : 1;
+      audio.playbackRate = safeRate;
       activeAudio = audio;
 
       let started = false;
@@ -454,8 +510,10 @@ export function speakWord(
   const token = speakToken;
 
   (async () => {
-    // 1. Primary: Google Translate TTS audio
+    // 1. Primary: Google Translate TTS audio (supports playbackRate for 0.7x slow mode & LRU Blob cache)
+    const googleRate = rate === 0.95 ? 1 : rate;
     const playedGoogle = await playGoogleTts(cleaned, lang, token, {
+      rate: googleRate,
       onStart,
       onEnd,
       onError,
@@ -473,4 +531,15 @@ export function speakWord(
   })();
 
   return true;
+}
+
+/**
+ * Pronounce a full context sentence (uses Google TTS if <= 180 chars, otherwise Web Speech API).
+ */
+export function speakContext(
+  sentence,
+  lang = 'English',
+  { rate = 0.95, onStart, onEnd, onError } = {}
+) {
+  return speakWord(sentence, lang, { rate, onStart, onEnd, onError });
 }

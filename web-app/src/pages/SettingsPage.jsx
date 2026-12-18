@@ -13,12 +13,15 @@ import {
 import { SUPPORTED_LANGUAGES, getWords } from '../utils/api';
 import { getGasUrlValidationMessage } from '../utils/gasUrl';
 import { UI_LANGUAGES, getTranslations } from '../utils/i18n';
+import { THEMES } from '../utils/theme';
 
 export default function SettingsPage({
   apiUrl,
   authSession = null,
   currentLang,
   uiLang = 'vi',
+  theme = THEMES.SYSTEM,
+  onChangeTheme,
   onChangeUiLang,
   onSaveSettings,
   onSignOut,
@@ -42,6 +45,7 @@ export default function SettingsPage({
 
   const translations = getTranslations(uiLang);
   const t = translations.settings;
+  const themeT = translations.theme;
   const authT = translations.auth;
 
   const handleSubmit = (e) => {
@@ -145,7 +149,7 @@ export default function SettingsPage({
             value={uiLang}
             onChange={(e) => onChangeUiLang?.(e.target.value)}
             aria-describedby="ui-lang-hint"
-            className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm font-medium text-stone-900 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
+            className="nw-select w-full"
           >
             {UI_LANGUAGES.map((item) => (
               <option key={item.value} value={item.value}>
@@ -154,6 +158,32 @@ export default function SettingsPage({
             ))}
           </select>
         </div>
+
+        {/* Appearance (Light / Dark / System) */}
+        {onChangeTheme && (
+          <div className="space-y-1.5 border-b border-stone-100 pb-5">
+            <label
+              htmlFor="theme-select"
+              className="block text-sm font-semibold text-stone-800"
+            >
+              {themeT.label}
+            </label>
+            <p id="theme-hint" className="text-xs text-stone-600">
+              {themeT.hint}
+            </p>
+            <select
+              id="theme-select"
+              value={theme}
+              onChange={(e) => onChangeTheme(e.target.value)}
+              aria-describedby="theme-hint"
+              className="nw-select w-full"
+            >
+              <option value={THEMES.SYSTEM}>{themeT.system}</option>
+              <option value={THEMES.LIGHT}>{themeT.light}</option>
+              <option value={THEMES.DARK}>{themeT.dark}</option>
+            </select>
+          </div>
+        )}
 
         {/* GAS Web App URL Field */}
         <div className="space-y-1.5">
@@ -242,7 +272,7 @@ export default function SettingsPage({
               setSavedNotice(false);
             }}
             aria-describedby="lang-hint"
-            className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
+            className="nw-select w-full"
           >
             {SUPPORTED_LANGUAGES.map((lang) => (
               <option key={lang.value} value={lang.value}>

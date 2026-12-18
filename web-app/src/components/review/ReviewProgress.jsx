@@ -1,5 +1,3 @@
-import { useEffect, useRef } from 'react';
-import gsap from 'gsap';
 import { CloudUpload } from 'lucide-react';
 
 export default function ReviewProgress({
@@ -9,30 +7,7 @@ export default function ReviewProgress({
   pendingSyncs,
   progressPercent,
 }) {
-  const barRef = useRef(null);
-  const tweenRef = useRef(null);
-
-  useEffect(() => {
-    const bar = barRef.current;
-    if (!bar) return;
-
-    const targetScale = Math.max(0, Math.min(1, Number(progressPercent || 0) / 100));
-    const reduceMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    tweenRef.current?.kill();
-    tweenRef.current = gsap.to(bar, {
-      scaleX: targetScale,
-      duration: reduceMotion ? 0 : 0.45,
-      ease: 'power3.out',
-      overwrite: 'auto',
-    });
-
-    return () => {
-      tweenRef.current?.kill();
-    };
-  }, [progressPercent]);
+  const targetScale = Math.max(0, Math.min(1, Number(progressPercent || 0) / 100));
 
   return (
     <div className="space-y-1.5">
@@ -69,9 +44,8 @@ export default function ReviewProgress({
         className="h-2 w-full overflow-hidden rounded-full bg-stone-200/90"
       >
         <div
-          ref={barRef}
-          className="h-full w-full origin-left rounded-full bg-blue-700 will-change-transform"
-          style={{ transform: 'scaleX(0)' }}
+          className="h-full w-full origin-left rounded-full bg-blue-700 transition-transform duration-[450ms] ease-out will-change-transform motion-reduce:transition-none"
+          style={{ transform: `scaleX(${targetScale})` }}
         />
       </div>
     </div>

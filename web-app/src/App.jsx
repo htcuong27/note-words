@@ -1,16 +1,24 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { LazyMotion, MotionConfig, domMax, m } from 'motion/react';
+import { LazyMotion, MotionConfig, domAnimation, m } from 'motion/react';
 import { Loader2 } from 'lucide-react';
 import Navbar from './components/Navbar';
-import AuthGate from './components/AuthGate';
 import ReviewPage from './pages/ReviewPage';
 
+const AuthGate = lazy(() => import('./components/AuthGate'));
 const loadVocabularyListPage = () => import('./pages/VocabularyListPage');
+const loadStatsPage = () => import('./pages/StatsPage');
 const loadSettingsPage = () => import('./pages/SettingsPage');
 const VocabularyListPage = lazy(loadVocabularyListPage);
+const StatsPage = lazy(loadStatsPage);
 const SettingsPage = lazy(loadSettingsPage);
 
-const TAB_ORDER = ['review', 'list', 'settings'];
+const TAB_ORDER = ['review', 'list', 'stats', 'settings'];
+
+function getTabFromHash() {
+  if (typeof window === 'undefined') return 'review';
+  const cleaned = window.location.hash.replace(/^#\/?/, '').trim().toLowerCase();
+  return TAB_ORDER.includes(cleaned) ? cleaned : 'review';
+}
 
 const TAB_TRANSITION = {
   duration: 0.16,
@@ -24,6 +32,7 @@ import {
   getUiLang,
   getUiLangUpdatedAt,
   hasStoredUiLang,
+  patchCachedWord,
   setApiUrl,
   setCurrentLang,
   setUiLang,
@@ -46,25 +55,62 @@ import { fetchUserProfile, saveUserProfile } from './utils/profileApi';
 import {
   notifyExtensionUiLang,
   requestExtensionUiLang,
+  subscribeExtensionReviewUpdated,
   subscribeExtensionUiLang,
 } from './utils/extensionBridge';
 import { getTranslations } from './utils/i18n';
+import {
+  applyTheme,
+  getTheme,
+  setTheme,
+  subscribeSystemTheme,
+} from './utils/theme';
 
 export default function App() {
-  const [[activePage, tabDirection], setPageState] = useState(['review', 1]);
+  const [[activePage, tabDirection], setPageState] = useState(() => [
+    getTabFromHash(),
+    1,
+  ]);
   const [apiUrl, setApiUrlState] = useState(() => getApiUrl());
 
   const handleNavigate = useCallback((nextPage) => {
+    const validPage = TAB_ORDER.includes(nextPage) ? nextPage : 'review';
+    if (typeof window !== 'undefined') {
+      const targetHash = `#/${validPage}`;
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+    }
     setPageState(([prevPage]) => {
-      if (prevPage === nextPage) return [prevPage, 0];
+      if (prevPage === validPage) return [prevPage, 0];
       const prevIdx = TAB_ORDER.indexOf(prevPage);
-      const nextIdx = TAB_ORDER.indexOf(nextPage);
-      return [nextPage, nextIdx >= prevIdx ? 1 : -1];
+      const nextIdx = TAB_ORDER.indexOf(validPage);
+      return [validPage, nextIdx >= prevIdx ? 1 : -1];
     });
+  }, []);
+
+  // Sync tab state with browser Back/Forward hash navigation
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!window.location.hash) {
+      window.history.replaceState(null, '', `#/${getTabFromHash()}`);
+    }
+    const handleHashChange = () => {
+      const nextPage = getTabFromHash();
+      setPageState(([prevPage]) => {
+        if (prevPage === nextPage) return [prevPage, 0];
+        const prevIdx = TAB_ORDER.indexOf(prevPage);
+        const nextIdx = TAB_ORDER.indexOf(nextPage);
+        return [nextPage, nextIdx >= prevIdx ? 1 : -1];
+      });
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
   const handlePrefetchTab = useCallback((tabId) => {
     if (tabId === 'list') loadVocabularyListPage();
+    if (tabId === 'stats') loadStatsPage();
     if (tabId === 'settings') loadSettingsPage();
   }, []);
   const googleClientId = getGoogleClientId();
@@ -74,6 +120,18 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [currentLang, setCurrentLangState] = useState(() => getCurrentLang());
   const [uiLang, setUiLangState] = useState(() => getUiLang());
+  const [theme, setThemeState] = useState(() => getTheme());
+
+  useEffect(() => {
+    applyTheme(theme);
+    if (theme !== 'system') return undefined;
+    return subscribeSystemTheme(() => applyTheme('system'));
+  }, [theme]);
+
+  const handleChangeTheme = useCallback((nextTheme) => {
+    const saved = setTheme(nextTheme);
+    setThemeState(saved);
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = uiLang;
@@ -324,8 +382,22 @@ export default function App() {
       });
   }, [isReady, apiUrl, authSession]);
 
+  // Keep local words cache in sync when Chrome Extension pushes EXT_REVIEW_UPDATED
+  useEffect(() => {
+    if (!apiUrl) return;
+    return subscribeExtensionReviewUpdated(({ id, patch, sheetLang }) => {
+      if (!id || !patch) return;
+      patchCachedWord({
+        id,
+        patch,
+        lang: sheetLang || currentLang,
+        url: apiUrl,
+      });
+    });
+  }, [apiUrl, currentLang]);
+
   return (
-    <LazyMotion features={domMax} strict>
+    <LazyMotion features={domAnimation} strict>
       <MotionConfig reducedMotion="user">
         <div data-ui-lang={uiLang} className="min-h-dvh bg-[#FAF8F4] text-stone-900">
           <Navbar
@@ -334,6 +406,8 @@ export default function App() {
             onPrefetchTab={handlePrefetchTab}
             uiLang={uiLang}
             onChangeUiLang={handleChangeUiLang}
+            theme={theme}
+            onChangeTheme={handleChangeTheme}
             authSession={authSession}
             onSignOut={handleSignOut}
             showNavLinks={isReady}
@@ -347,36 +421,6 @@ export default function App() {
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               >
-                <AuthGate
-                  authSession={authSession}
-                  googleClientId={googleClientId}
-                  uiLang={uiLang}
-                  signingIn={signingIn}
-                  connectingUrl={connectingUrl}
-                  authError={authError}
-                  onCredential={handleGoogleCredential}
-                  onAuthError={setAuthError}
-                  onSubmitGasUrl={handleCompleteGasSetup}
-                  onSignOut={handleSignOut}
-                />
-              </m.div>
-            ) : (
-              <m.div
-                key={activePage}
-                initial={{ opacity: 0, x: tabDirection >= 0 ? 16 : -16 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={TAB_TRANSITION}
-              >
-                {activePage === 'review' && (
-                  <ReviewPage
-                    apiUrl={apiUrl}
-                    currentLang={currentLang}
-                    uiLang={uiLang}
-                    userEmail={authSession?.email || ''}
-                    onOpenSettings={() => handleNavigate('settings')}
-                  />
-                )}
-
                 <Suspense
                   fallback={
                     <div
@@ -394,28 +438,93 @@ export default function App() {
                     </div>
                   }
                 >
-                  {activePage === 'list' && (
-                    <VocabularyListPage
-                      apiUrl={apiUrl}
-                      currentLang={currentLang}
-                      uiLang={uiLang}
-                      onOpenSettings={() => handleNavigate('settings')}
-                    />
-                  )}
-
-                  {activePage === 'settings' && (
-                    <SettingsPage
-                      apiUrl={apiUrl}
-                      authSession={authSession}
-                      currentLang={currentLang}
-                      uiLang={uiLang}
-                      onChangeUiLang={handleChangeUiLang}
-                      onSaveSettings={handleSaveSettings}
-                      onSignOut={handleSignOut}
-                    />
-                  )}
+                  <AuthGate
+                    authSession={authSession}
+                    googleClientId={googleClientId}
+                    uiLang={uiLang}
+                    signingIn={signingIn}
+                    connectingUrl={connectingUrl}
+                    authError={authError}
+                    onCredential={handleGoogleCredential}
+                    onAuthError={setAuthError}
+                    onSubmitGasUrl={handleCompleteGasSetup}
+                    onSignOut={handleSignOut}
+                  />
                 </Suspense>
               </m.div>
+            ) : (
+              <div>
+                {/* Keep ReviewPage mounted so in-progress review session state survives tab switches */}
+                <div className={activePage === 'review' ? '' : 'hidden'}>
+                  <ReviewPage
+                    apiUrl={apiUrl}
+                    currentLang={currentLang}
+                    uiLang={uiLang}
+                    userEmail={authSession?.email || ''}
+                    isActive={activePage === 'review'}
+                    onOpenSettings={() => handleNavigate('settings')}
+                  />
+                </div>
+
+                {activePage !== 'review' && (
+                  <m.div
+                    key={activePage}
+                    initial={{ opacity: 0, x: tabDirection >= 0 ? 16 : -16 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    transition={TAB_TRANSITION}
+                  >
+                    <Suspense
+                      fallback={
+                        <div
+                          role="status"
+                          aria-live="polite"
+                          className="flex min-h-[240px] flex-col items-center justify-center gap-3 rounded-2xl border border-stone-200 bg-white text-stone-600"
+                        >
+                          <Loader2
+                            className="h-7 w-7 animate-spin text-blue-700"
+                            aria-hidden="true"
+                          />
+                          <span className="sr-only">
+                            {getTranslations(uiLang).app.loadingView}
+                          </span>
+                        </div>
+                      }
+                    >
+                      {activePage === 'list' && (
+                        <VocabularyListPage
+                          apiUrl={apiUrl}
+                          currentLang={currentLang}
+                          uiLang={uiLang}
+                          onOpenSettings={() => handleNavigate('settings')}
+                        />
+                      )}
+
+                      {activePage === 'stats' && (
+                        <StatsPage
+                          apiUrl={apiUrl}
+                          currentLang={currentLang}
+                          uiLang={uiLang}
+                          onOpenSettings={() => handleNavigate('settings')}
+                        />
+                      )}
+
+                      {activePage === 'settings' && (
+                        <SettingsPage
+                          apiUrl={apiUrl}
+                          authSession={authSession}
+                          currentLang={currentLang}
+                          uiLang={uiLang}
+                          theme={theme}
+                          onChangeTheme={handleChangeTheme}
+                          onChangeUiLang={handleChangeUiLang}
+                          onSaveSettings={handleSaveSettings}
+                          onSignOut={handleSignOut}
+                        />
+                      )}
+                    </Suspense>
+                  </m.div>
+                )}
+              </div>
             )}
           </main>
         </div>

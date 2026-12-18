@@ -5,7 +5,10 @@
  * (stored in `chrome.storage.sync`) and `chrome.identity.getRedirectURL()`.
  */
 
+import { fetchWithTimeout, normalizeGasUrl } from '../utils/common';
+
 export const AUTH_SESSION_KEY = 'AUTH_SESSION';
+export const AUTH_EXPLICIT_SIGN_OUT_KEY = 'AUTH_EXPLICIT_SIGN_OUT';
 export const GAS_URLS_BY_EMAIL_KEY = 'GAS_WEB_APP_URLS_BY_EMAIL';
 const DEFAULT_PROFILE_API_URL = 'https://note-word.pages.dev/api/profile';
 const EXPIRY_BUFFER_SEC = 60;
@@ -67,20 +70,16 @@ export async function getStoredAuthSession() {
   return session;
 }
 
-export async function clearStoredAuthSession() {
+export async function clearStoredAuthSession({ explicit = false } = {}) {
   await chrome.storage.local.remove([AUTH_SESSION_KEY]);
+  if (explicit) {
+    await chrome.storage.local.set({ [AUTH_EXPLICIT_SIGN_OUT_KEY]: true });
+  }
 }
 
-function normalizeGasUrl(rawUrl) {
-  const trimmed = String(rawUrl || '').trim();
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    parsed.pathname = parsed.pathname.replace(/\/+$/, '');
-    return parsed.toString();
-  } catch {
-    return trimmed.replace(/\/+$/, '');
-  }
+export async function isExplicitlySignedOut() {
+  const data = await chrome.storage.local.get([AUTH_EXPLICIT_SIGN_OUT_KEY]);
+  return Boolean(data[AUTH_EXPLICIT_SIGN_OUT_KEY]);
 }
 
 export async function getGasUrlForEmail(email) {
@@ -139,7 +138,7 @@ export async function fetchCloudProfile({ idToken, profileToken } = {}) {
   if (!bearer) return null;
 
   try {
-    const response = await fetch(getProfileApiUrl(), {
+    const response = await fetchWithTimeout(getProfileApiUrl(), {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${bearer}`,
@@ -178,7 +177,7 @@ export async function saveCloudProfile({
   if (!bearer || !cleanGasUrl) return null;
 
   try {
-    const response = await fetch(getProfileApiUrl(), {
+    const response = await fetchWithTimeout(getProfileApiUrl(), {
       method: 'PUT',
       headers: {
         Authorization: `Bearer ${bearer}`,
@@ -234,7 +233,7 @@ export async function exchangeForBackendSession(gasUrl, currentSession) {
   }
 
   try {
-    const response = await fetch(cleanUrl, {
+    const response = await fetchWithTimeout(cleanUrl, {
       method: 'POST',
       redirect: 'follow',
       credentials: 'omit',
@@ -296,6 +295,9 @@ export async function exchangeForBackendSession(gasUrl, currentSession) {
 export async function ensureFreshAuthSession(gasUrl = '') {
   let session = await getStoredAuthSession();
   if (!session) {
+    if (await isExplicitlySignedOut()) {
+      return null;
+    }
     const silentRes = await signInWithGoogle({ interactive: false });
     if (silentRes?.ok && hasAuthToken(silentRes.session)) {
       session = silentRes.session;
@@ -446,6 +448,7 @@ export async function signInWithGoogle({ interactive = true } = {}) {
   };
 
   await chrome.storage.local.set({ [AUTH_SESSION_KEY]: session });
+  await chrome.storage.local.remove([AUTH_EXPLICIT_SIGN_OUT_KEY]);
 
   // Backfill D1 registry if user already had a local GAS URL for this email
   if (resolvedGasUrl && !cloudProfile?.gasUrl && cloudRes?.profileToken) {

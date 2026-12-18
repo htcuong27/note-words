@@ -22,6 +22,33 @@
         "resizable": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true
+      },
+      {
+        "label": "quick-capture",
+        "title": "NoteWords Quick Capture",
+        "url": "index.html?window=quick-capture",
+        "width": 540,
+        "height": 260,
+        "resizable": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "shadow": true,
+        "center": true
+      },
+      {
+        "label": "mini-review",
+        "title": "NoteWords Mini-Review",
+        "url": "index.html?window=mini-review",
+        "width": 400,
+        "height": 460,
+        "resizable": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "shadow": true
       }
 
     ],

@@ -40,6 +40,7 @@ export default function WordTable({
   lang = 'English',
   uiLang = 'vi',
   showStructure = false,
+  resetScrollKey = '',
 }) {
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
@@ -60,6 +61,7 @@ export default function WordTable({
   const idToNodeRef = useRef(new Map());
   const rowObserverRef = useRef(null);
   const scrollRafRef = useRef(null);
+  const measureRafRef = useRef(null);
   const latestScrollTopRef = useRef(0);
   const lastWidthRef = useRef(0);
   const draftRef = useRef(draft);
@@ -68,12 +70,24 @@ export default function WordTable({
   const t = getTranslations(uiLang).table;
   const speechAvailable = isSpeechSupported();
 
+  const scheduleMeasureUpdate = useCallback(() => {
+    if (measureRafRef.current !== null) return;
+    measureRafRef.current = requestAnimationFrame(() => {
+      measureRafRef.current = null;
+      setMeasureVersion((v) => v + 1);
+    });
+  }, []);
+
   useEffect(() => {
     return () => {
       stopSpeaking();
       if (scrollRafRef.current !== null) {
         cancelAnimationFrame(scrollRafRef.current);
         scrollRafRef.current = null;
+      }
+      if (measureRafRef.current !== null) {
+        cancelAnimationFrame(measureRafRef.current);
+        measureRafRef.current = null;
       }
     };
   }, []);
@@ -91,7 +105,7 @@ export default function WordTable({
 
       if (lastWidthRef.current > 0 && Math.abs(lastWidthRef.current - nextWidth) > 24) {
         measuredHeightsRef.current.clear();
-        setMeasureVersion((v) => v + 1);
+        scheduleMeasureUpdate();
       }
       lastWidthRef.current = nextWidth;
     };
@@ -102,7 +116,7 @@ export default function WordTable({
     const ro = new ResizeObserver(updateSize);
     ro.observe(wrapper);
     return () => ro.disconnect();
-  }, [words.length === 0]);
+  }, [words.length === 0, scheduleMeasureUpdate]);
 
   // Observe mounted table rows to keep dynamic height cache accurate
   useEffect(() => {
@@ -127,7 +141,7 @@ export default function WordTable({
         }
       }
       if (changed) {
-        setMeasureVersion((v) => v + 1);
+        scheduleMeasureUpdate();
       }
     });
 
@@ -140,7 +154,7 @@ export default function WordTable({
       ro.disconnect();
       rowObserverRef.current = null;
     };
-  }, []);
+  }, [scheduleMeasureUpdate]);
 
   const registerRowRef = useCallback((id, measureKey, el) => {
     const prevEl = idToNodeRef.current.get(id);
@@ -160,11 +174,11 @@ export default function WordTable({
         const prevHeight = measuredHeightsRef.current.get(measureKey);
         if (prevHeight === undefined || Math.abs(prevHeight - measured) >= 1) {
           measuredHeightsRef.current.set(measureKey, measured);
-          setMeasureVersion((v) => v + 1);
+          scheduleMeasureUpdate();
         }
       }
     }
-  }, []);
+  }, [scheduleMeasureUpdate]);
 
   const handleScroll = useCallback((e) => {
     latestScrollTopRef.current = e.currentTarget.scrollTop;
@@ -175,15 +189,15 @@ export default function WordTable({
     });
   }, []);
 
-  // Reset scroll to top if list shrinks below current scroll position
+  // Reset scroll to top whenever filter/search/lang changes
   useEffect(() => {
     const wrapper = wrapperRef.current;
-    if (!wrapper) return;
-    if (wrapper.scrollTop > 0 && words.length === 0) {
+    if (wrapper && wrapper.scrollTop > 0) {
       wrapper.scrollTop = 0;
-      setScrollTop(0);
     }
-  }, [words.length]);
+    latestScrollTopRef.current = 0;
+    setScrollTop(0);
+  }, [resetScrollKey]);
 
   const { offsets, totalHeight } = useMemo(() => {
     const count = words.length;
@@ -198,7 +212,7 @@ export default function WordTable({
       pos[i] = y;
       const item = words[i];
       const isEditing = editingId === item.id;
-      const measureKey = `${item.id}:${isEditing ? 1 : 0}`;
+      const measureKey = `${item.id}:${isEditing ? 1 : 0}:${showStructure ? 1 : 0}`;
       const fallback = isEditing ? ESTIMATED_ROW_EDIT : defaultRowHeight;
       const h = measuredHeightsRef.current.get(measureKey) ?? fallback;
       y += h + (i < count - 1 ? rowGap : 0);
@@ -206,7 +220,19 @@ export default function WordTable({
     pos[count] = y;
     return { offsets: pos, totalHeight: y };
     // measureVersion intentionally invalidates prefix sums after ResizeObserver updates
-  }, [words, editingId, isMobileLayout, measureVersion]);
+  }, [words, editingId, isMobileLayout, showStructure, measureVersion]);
+
+  // Clamp scrollTop if list shrinks below current scroll position (e.g. after delete)
+  useEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+    const maxScroll = Math.max(0, totalHeight - viewportHeight);
+    if (wrapper.scrollTop > maxScroll) {
+      wrapper.scrollTop = maxScroll;
+      latestScrollTopRef.current = maxScroll;
+      setScrollTop(maxScroll);
+    }
+  }, [totalHeight, viewportHeight]);
 
   const count = words.length;
   const headerHeight = isMobileLayout ? 0 : theadRef.current?.offsetHeight || 41;
@@ -363,7 +389,7 @@ export default function WordTable({
           )}
           {visibleWords.map((item) => {
             const isEditing = editingId === item.id;
-            const measureKey = `${item.id}:${isEditing ? 1 : 0}`;
+            const measureKey = `${item.id}:${isEditing ? 1 : 0}:${showStructure ? 1 : 0}`;
             return (
               <WordTableRow
                 key={item.id}

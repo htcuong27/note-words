@@ -12,10 +12,11 @@
  * Sheet Columns (Row 1 Headers):
  *   A: id | B: word | C: meaning | D: context | E: sourceUrl | F: createdAt
  *   G: repetition | H: interval | I: easeFactor | J: nextReviewDate | K: lastReviewedAt
- *   L: phonetic | M: ownerEmail | N: partOfSpeech
+ *   L: phonetic | M: ownerEmail | N: partOfSpeech | O: updatedAt | P: deletedAt | Q: tags
  */
 
 const DEFAULT_LANG = "English";
+const API_VERSION = 2;
 
 const SHEET_HEADERS = [
   "id",
@@ -32,6 +33,21 @@ const SHEET_HEADERS = [
   "phonetic",
   "ownerEmail",
   "partOfSpeech",
+  "updatedAt",
+  "deletedAt",
+  "tags",
+];
+
+const REVIEW_LOGS_SHEET_NAME = "_ReviewLogs";
+const REVIEW_LOG_HEADERS = [
+  "timestamp",
+  "ownerEmail",
+  "lang",
+  "wordId",
+  "quality",
+  "interval",
+  "easeFactor",
+  "mode",
 ];
 
 const DEFAULT_SM2 = {
@@ -42,7 +58,42 @@ const DEFAULT_SM2 = {
 
 const LANG_TRANSLATE_MAP = {
   English: { source: "en", target: "vi" },
+  Japanese: { source: "ja", target: "vi" },
+  Korean: { source: "ko", target: "vi" },
+  Chinese: { source: "zh-CN", target: "vi" },
+  French: { source: "fr", target: "vi" },
+  German: { source: "de", target: "vi" },
+  Spanish: { source: "es", target: "vi" },
 };
+
+const SCRIPT_LOCK_TIMEOUT_MS = 25000;
+const MAX_BATCH_SYNC_OPS = 100;
+
+const MAX_FIELD_LENGTHS = {
+  word: 200,
+  meaning: 2000,
+  context: 4000,
+  sourceUrl: 2048,
+  phonetic: 200,
+  partOfSpeech: 100,
+  tags: 300,
+};
+
+const API_CAPABILITIES = [
+  "client_today",
+  "lock_timeout",
+  "soft_delete",
+  "sync_delta",
+  "batch_sync",
+  "review_logs",
+  "get_stats",
+  "tags",
+  "list_langs",
+  "lookup_word",
+  "export_data",
+];
+
+let isHoldingScriptLock = false;
 
 /**
  * HTTP GET handler
@@ -59,13 +110,28 @@ function doGet() {
 
 /**
  * Execute a callback while holding the Apps Script document/script lock.
+ * Re-entrant within the same execution context to avoid prematurely releasing an outer lock.
+ * Throws structured `LOCK_TIMEOUT` error if the lock cannot be acquired within SCRIPT_LOCK_TIMEOUT_MS.
  */
 function withScriptLock(fn) {
+  if (isHoldingScriptLock) {
+    return fn();
+  }
+
   const lock = LockService.getScriptLock();
-  lock.waitLock(10000);
+  const acquired = lock.tryLock(SCRIPT_LOCK_TIMEOUT_MS);
+  if (!acquired) {
+    throw createAuthError(
+      "LOCK_TIMEOUT",
+      "Server is busy processing another write request. Please retry shortly.",
+    );
+  }
+
+  isHoldingScriptLock = true;
   try {
     return fn();
   } finally {
+    isHoldingScriptLock = false;
     lock.releaseLock();
   }
 }
@@ -75,7 +141,7 @@ function withScriptLock(fn) {
  * Expects JSON body (sent with Content-Type: text/plain;charset=utf-8 to avoid CORS preflight,
  * or application/json from server/curl):
  *   {
- *     action: "AUTH_ME" | "GET_WORDS" | "ADD_WORD" | "UPDATE_REVIEW" | "EDIT_WORD" | "DELETE_WORD" | "BACKFILL_POS",
+ *     action: "AUTH_ME" | "HEALTH_CHECK" | "LIST_LANGS" | "GET_WORDS" | "ADD_WORD" | "UPDATE_REVIEW" | "EDIT_WORD" | "DELETE_WORD" | "BACKFILL_POS" | "SYNC_DELTA" | "BATCH_SYNC" | "GET_STATS" | "LOOKUP_WORD" | "EXPORT_DATA",
  *     idToken?: "<google-id-token>",
  *     accessToken?: "<google-access-token>",
  *     lang?: "English",
@@ -122,12 +188,32 @@ function doPost(e) {
       });
     }
 
+    if (action === "HEALTH_CHECK") {
+      return jsonResponse({
+        success: true,
+        action: action,
+        apiVersion: API_VERSION,
+        schemaVersion: SHEET_HEADERS.length,
+        scriptTimeZone: Session.getScriptTimeZone(),
+        capabilities: API_CAPABILITIES,
+      });
+    }
+
+    if (action === "LIST_LANGS") {
+      const languages = handleListLangs(payload, user.email);
+      return jsonResponse({
+        success: true,
+        action: action,
+        languages: languages,
+      });
+    }
+
     const lang = sanitizeSheetName(payload.lang || DEFAULT_LANG);
 
     switch (action) {
       case "GET_WORDS": {
         const dueOnly = payload.dueOnly === true || payload.dueOnly === "true" || payload.dueOnly === "1";
-        const words = handleGetWords(lang, dueOnly, user.email);
+        const words = handleGetWords(lang, dueOnly, user.email, payload.clientToday, payload.tag);
         return jsonResponse({
           success: true,
           action: action,
@@ -164,9 +250,9 @@ function doPost(e) {
       }
 
       case "EDIT_WORD": {
-        const edited = withScriptLock(function () {
-          return handleEditWord(lang, payload, user.email);
-        });
+        // handleEditWord runs optional autoTranslate outside ScriptLock and acquires
+        // ScriptLock only for the atomic re-check + row update.
+        const edited = handleEditWord(lang, payload, user.email);
         return jsonResponse({
           success: true,
           action: action,
@@ -195,6 +281,64 @@ function doPost(e) {
           action: action,
           lang: lang,
           data: backfillResult,
+        });
+      }
+
+      case "SYNC_DELTA": {
+        const deltaResult = handleSyncDelta(lang, payload, user.email);
+        return jsonResponse({
+          success: true,
+          action: action,
+          lang: lang,
+          upserted: deltaResult.upserted,
+          deletedIds: deltaResult.deletedIds,
+          serverTime: deltaResult.serverTime,
+          fullSync: deltaResult.fullSync,
+        });
+      }
+
+      case "BATCH_SYNC": {
+        // Pre-enrichment runs outside ScriptLock; all sheet mutations run atomically in 1 ScriptLock.
+        const batchResult = handleBatchSync(lang, payload, user.email);
+        return jsonResponse({
+          success: true,
+          action: action,
+          lang: lang,
+          results: batchResult.results,
+          serverTime: batchResult.serverTime,
+        });
+      }
+
+      case "GET_STATS": {
+        const stats = handleGetStats(lang, payload, user.email);
+        return jsonResponse({
+          success: true,
+          action: action,
+          lang: lang,
+          data: stats,
+        });
+      }
+
+      case "LOOKUP_WORD": {
+        const lookupData = handleLookupWord(lang, payload);
+        return jsonResponse({
+          success: true,
+          action: action,
+          lang: lang,
+          data: lookupData,
+        });
+      }
+
+      case "EXPORT_DATA": {
+        const exportData = handleExportData(lang, payload, user.email);
+        return jsonResponse({
+          success: true,
+          action: action,
+          lang: lang,
+          format: exportData.format,
+          count: exportData.count,
+          content: exportData.content,
+          data: exportData.data,
         });
       }
 
