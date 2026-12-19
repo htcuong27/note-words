@@ -152,6 +152,10 @@ pub fn normalize_capturable_word(raw: &str) -> Option<String> {
     let stripped: String = raw
         .chars()
         .filter(|&c| !matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}'))
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' | '\u{02BC}' | '\u{2032}' | '\u{FF07}' => '\'',
+            _ => c,
+        })
         .collect();
 
     let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");

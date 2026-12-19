@@ -31,6 +31,10 @@ pub struct AppServices {
 fn clean_word_text(raw: &str) -> String {
     raw.chars()
         .filter(|&c| !matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}'))
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' | '\u{02BC}' | '\u{2032}' | '\u{FF07}' => '\'',
+            _ => c,
+        })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()

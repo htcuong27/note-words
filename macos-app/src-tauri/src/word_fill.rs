@@ -92,9 +92,24 @@ pub fn check_fill_answer(
     }
 }
 
+fn normalize_apostrophes(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' | '\u{02BC}' | '\u{2032}' | '\u{FF07}' => '\'',
+            _ => c,
+        })
+        .collect()
+}
+
 pub fn check_full_word_answer(word: &str, user_input: &str) -> bool {
-    let expected: String = word.split_whitespace().collect::<Vec<_>>().join(" ");
-    let actual: String = user_input.split_whitespace().collect::<Vec<_>>().join(" ");
+    let expected: String = normalize_apostrophes(word)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let actual: String = normalize_apostrophes(user_input)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     !actual.is_empty() && actual.to_lowercase() == expected.to_lowercase()
 }
 

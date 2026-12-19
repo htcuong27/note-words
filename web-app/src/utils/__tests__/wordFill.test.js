@@ -46,4 +46,13 @@ describe('wordFill', () => {
     });
     expect(checkFullWordAnswer('give up', 'give in').isCorrect).toBe(false);
   });
+
+  it('normalizes curly apostrophes to straight ASCII apostrophes', () => {
+    expect(checkFullWordAnswer("don’t", "don't")).toEqual({
+      isCorrect: true,
+      normalizedInput: "don't",
+      expected: "don't",
+    });
+    expect(checkFullWordAnswer("it‘s oneʼs turn", "it's one's turn").isCorrect).toBe(true);
+  });
 });

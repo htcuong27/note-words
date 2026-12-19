@@ -138,13 +138,17 @@ export function pickRandomBlankIndices(word, wrongAttempts = 0, prevBlanks = nul
   return chosen;
 }
 
+function normalizeApostrophes(value) {
+  return String(value || '').replace(/[\u2018\u2019\u02BC\u2032\uFF07]/g, "'");
+}
+
 export function checkFillAnswer(word, blankIndices, userInputs) {
   const chars = Array.from(String(word || ''));
   const wrongIndices = [];
 
   for (const idx of blankIndices || []) {
-    const expected = String(chars[idx] || '').toLocaleLowerCase();
-    const actual = String(userInputs?.[idx] || '')
+    const expected = normalizeApostrophes(chars[idx] || '').toLocaleLowerCase();
+    const actual = normalizeApostrophes(userInputs?.[idx] || '')
       .trim()
       .toLocaleLowerCase();
     if (!actual || actual !== expected) {
@@ -159,8 +163,8 @@ export function checkFillAnswer(word, blankIndices, userInputs) {
 }
 
 export function checkFullWordAnswer(word, userInput) {
-  const expected = String(word || '').replace(/\s+/g, ' ').trim();
-  const normalizedInput = String(userInput || '').replace(/\s+/g, ' ').trim();
+  const expected = normalizeApostrophes(word).replace(/\s+/g, ' ').trim();
+  const normalizedInput = normalizeApostrophes(userInput).replace(/\s+/g, ' ').trim();
   const isCorrect =
     normalizedInput.length > 0 &&
     normalizedInput.toLocaleLowerCase() === expected.toLocaleLowerCase();

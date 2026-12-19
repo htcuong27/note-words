@@ -43,6 +43,7 @@ if (typeof window !== 'undefined') {
 export function cleanWordText(raw) {
   return String(raw || '')
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/[\u2018\u2019\u02BC\u2032\uFF07]/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
 }
