@@ -18,6 +18,8 @@ import {
 } from './contextExtractor';
 import { createShadowUi } from './shadowUi';
 import { createWebBridge } from './webBridge';
+import { createWebHighlighter } from './webHighlighter';
+import { calculateSM2, formatIntervalLabel } from './sm2';
 
 function normalizeHostname(rawUrlOrHost) {
   const trimmed = String(rawUrlOrHost || '').trim();
@@ -46,6 +48,8 @@ function normalizeHostname(rawUrlOrHost) {
   let uiLang = 'vi';
   let disabledDomains = new Set();
   let pausedUntil = 0;
+  let webHighlightEnabled = false;
+  let webHighlightScope = 'due_only';
   let selectionTimer = null;
   let toolbarScrollAnchor = null;
   const SCROLL_HIDE_THRESHOLD_PX = 24;
@@ -97,6 +101,86 @@ function normalizeHostname(rawUrlOrHost) {
     if (pausedUntil > Date.now()) return true;
     if (currentHostname && disabledDomains.has(currentHostname)) return true;
     return false;
+  }
+
+  async function handleRecallRate(wordItem, quality) {
+    const copy = t();
+    const sm2 = calculateSM2(wordItem, quality);
+    const intervalLabel = formatIntervalLabel(sm2.interval, uiLang);
+    highlighter.updateWord({
+      ...wordItem,
+      repetition: sm2.repetition,
+      interval: sm2.interval,
+      easeFactor: sm2.easeFactor,
+      nextReviewDate: sm2.nextReviewDate,
+      lastReviewedAt: sm2.lastReviewedAt,
+    });
+
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: 'REVIEW_WORD',
+        payload: {
+          id: wordItem.id,
+          word: wordItem.word,
+          repetition: sm2.repetition,
+          interval: sm2.interval,
+          easeFactor: sm2.easeFactor,
+          nextReviewDate: sm2.nextReviewDate,
+          lastReviewedAt: sm2.lastReviewedAt,
+          quality,
+        },
+      });
+      if (response?.queued) {
+        ui.showToast(copy.recallQueued(wordItem.word), 'warning');
+      } else if (response?.ok) {
+        ui.showToast(copy.recallRated(wordItem.word, intervalLabel), 'success');
+      } else if (response?.error) {
+        ui.showToast(response.error, 'error');
+      }
+    } catch (err) {
+      ui.showToast(copy.connErr(err?.message || 'Unknown'), 'error');
+    }
+  }
+
+  const highlighter = createWebHighlighter({
+    isSuppressed: isToolbarSuppressed,
+    onSelectWord: (wordItem, rect, kind) => {
+      if (isToolbarSuppressed() || isSaving) return;
+      ui.showRecallPopover({
+        wordItem,
+        rect,
+        kind,
+        uiLang,
+        onSpeakWord: (w) => speakSelectedWord(w),
+        onRateWord: handleRecallRate,
+      });
+    },
+  });
+
+  async function syncHighlightWords() {
+    try {
+      const isAllScope = webHighlightScope === 'all';
+      const cacheKey = isAllScope ? 'CACHED_ALL_WORDS' : 'CACHED_DUE_WORDS';
+      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        const local = await chrome.storage.local.get([cacheKey]);
+        const cached = Array.isArray(local[cacheKey]) ? local[cacheKey] : [];
+        if (cached.length > 0) {
+          highlighter.updateWords(cached);
+          return;
+        }
+      }
+      if (webHighlightEnabled && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+        const res = await chrome.runtime.sendMessage({
+          type: 'GET_HIGHLIGHT_WORDS',
+          scope: webHighlightScope,
+        });
+        if (res?.ok && Array.isArray(res.words)) {
+          highlighter.updateWords(res.words);
+        }
+      }
+    } catch {
+      // Ignore storage/runtime errors on restricted pages
+    }
   }
 
   function hideButton() {
@@ -187,13 +271,26 @@ function normalizeHostname(rawUrlOrHost) {
           'UI_LANG',
           'DISABLED_DOMAINS',
           'PAUSED_UNTIL',
+          'WEB_HIGHLIGHT_ENABLED',
+          'WEB_HIGHLIGHT_SCOPE',
         ]);
         uiLang = stored.UI_LANG === 'en' ? 'en' : 'vi';
         applyDisabledDomains(stored.DISABLED_DOMAINS);
         pausedUntil = Number(stored.PAUSED_UNTIL) || 0;
+        webHighlightEnabled = Boolean(stored.WEB_HIGHLIGHT_ENABLED);
+        webHighlightScope =
+          stored.WEB_HIGHLIGHT_SCOPE === 'all' ? 'all' : 'due_only';
         ui.updateLabels(isSaving);
-        if (isToolbarSuppressed() && ui.isVisible() && !isSaving) {
-          hideButton();
+        if (isToolbarSuppressed()) {
+          if (ui.isVisible() && !isSaving) hideButton();
+          if (ui.isRecallVisible()) ui.hideRecallPopover();
+        }
+        highlighter.updateConfig({
+          enabled: webHighlightEnabled,
+          scope: webHighlightScope,
+        });
+        if (webHighlightEnabled) {
+          await syncHighlightWords();
         }
       }
     } catch {
@@ -205,6 +302,23 @@ function normalizeHostname(rawUrlOrHost) {
 
   if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName === 'local') {
+        if (changes.CACHED_DUE_WORDS && webHighlightScope !== 'all') {
+          const nextWords = Array.isArray(changes.CACHED_DUE_WORDS.newValue)
+            ? changes.CACHED_DUE_WORDS.newValue
+            : [];
+          highlighter.updateWords(nextWords);
+          return;
+        }
+        if (changes.CACHED_ALL_WORDS && webHighlightScope === 'all') {
+          const nextWords = Array.isArray(changes.CACHED_ALL_WORDS.newValue)
+            ? changes.CACHED_ALL_WORDS.newValue
+            : [];
+          highlighter.updateWords(nextWords);
+          return;
+        }
+      }
+
       if (areaName !== 'sync') return;
 
       if (changes.UI_LANG) {
@@ -218,15 +332,38 @@ function normalizeHostname(rawUrlOrHost) {
 
       if (changes.DISABLED_DOMAINS) {
         applyDisabledDomains(changes.DISABLED_DOMAINS.newValue);
-        if (isToolbarSuppressed() && ui.isVisible() && !isSaving) {
-          hideButton();
+        if (isToolbarSuppressed()) {
+          if (ui.isVisible() && !isSaving) hideButton();
+          if (ui.isRecallVisible()) ui.hideRecallPopover();
         }
+        highlighter.refresh();
       }
 
       if (changes.PAUSED_UNTIL) {
         pausedUntil = Number(changes.PAUSED_UNTIL.newValue) || 0;
-        if (isToolbarSuppressed() && ui.isVisible() && !isSaving) {
-          hideButton();
+        if (isToolbarSuppressed()) {
+          if (ui.isVisible() && !isSaving) hideButton();
+          if (ui.isRecallVisible()) ui.hideRecallPopover();
+        }
+        highlighter.refresh();
+      }
+
+      if (changes.WEB_HIGHLIGHT_ENABLED || changes.WEB_HIGHLIGHT_SCOPE) {
+        if (changes.WEB_HIGHLIGHT_ENABLED) {
+          webHighlightEnabled = Boolean(changes.WEB_HIGHLIGHT_ENABLED.newValue);
+        }
+        if (changes.WEB_HIGHLIGHT_SCOPE) {
+          webHighlightScope =
+            changes.WEB_HIGHLIGHT_SCOPE.newValue === 'all' ? 'all' : 'due_only';
+        }
+        highlighter.updateConfig({
+          enabled: webHighlightEnabled,
+          scope: webHighlightScope,
+        });
+        if (webHighlightEnabled) {
+          syncHighlightWords();
+        } else if (ui.isRecallVisible()) {
+          ui.hideRecallPopover();
         }
       }
     });
@@ -353,6 +490,9 @@ function normalizeHostname(rawUrlOrHost) {
       if (ui.isVisible() && !isSaving) {
         hideButton();
       }
+      if (ui.isRecallVisible()) {
+        ui.hideRecallPopover();
+      }
     },
     { passive: true }
   );
@@ -398,8 +538,9 @@ function normalizeHostname(rawUrlOrHost) {
   );
 
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && ui.isVisible() && !isSaving) {
-      hideButton();
+    if (event.key === 'Escape') {
+      if (ui.isVisible() && !isSaving) hideButton();
+      if (ui.isRecallVisible()) ui.hideRecallPopover();
     }
   });
 

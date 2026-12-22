@@ -7,6 +7,9 @@ pub const RATING_HARD: i32 = 3;
 pub const RATING_GOOD: i32 = 4;
 pub const RATING_EASY: i32 = 5;
 
+pub const SM2_SPEED_STANDARD: &str = "standard";
+pub const SM2_SPEED_GENTLE: &str = "gentle";
+
 const DEFAULT_EASE_FACTOR: f64 = 2.5;
 const MIN_EASE_FACTOR: f64 = 1.3;
 const HARD_INTERVAL_MULTIPLIER: f64 = 1.2;
@@ -49,25 +52,53 @@ fn compute_passing_interval(
     previous_interval: i64,
     next_ease_factor: f64,
     q: i32,
+    speed: &str,
 ) -> i64 {
-    if repetition == 0 {
-        if q >= RATING_EASY {
-            return 4;
+    if speed.eq_ignore_ascii_case(SM2_SPEED_GENTLE) {
+        if repetition == 0 {
+            if q >= RATING_EASY {
+                return 3;
+            }
+            return 1;
         }
-        if q >= RATING_GOOD {
+        if repetition == 1 && previous_interval <= 3 {
+            if q >= RATING_EASY {
+                return 6;
+            }
+            if q >= RATING_GOOD {
+                return 3;
+            }
             return 2;
         }
-        return 1;
-    }
+        if repetition == 2 && previous_interval <= 6 {
+            if q >= RATING_EASY {
+                return 10;
+            }
+            if q >= RATING_GOOD {
+                return 6;
+            }
+            return 4;
+        }
+    } else {
+        if repetition == 0 {
+            if q >= RATING_EASY {
+                return 4;
+            }
+            if q >= RATING_GOOD {
+                return 2;
+            }
+            return 1;
+        }
 
-    if repetition == 1 && previous_interval <= 2 {
-        if q >= RATING_EASY {
-            return 8;
+        if repetition == 1 && previous_interval <= 2 {
+            if q >= RATING_EASY {
+                return 8;
+            }
+            if q >= RATING_GOOD {
+                return 6;
+            }
+            return 4;
         }
-        if q >= RATING_GOOD {
-            return 6;
-        }
-        return 4;
     }
 
     let safe_interval = previous_interval.max(1);
@@ -87,7 +118,12 @@ fn compute_passing_interval(
         .max(((safe_interval as f64) * next_ease_factor * EASY_INTERVAL_BONUS).round() as i64)
 }
 
-pub fn calculate_sm2_at(card: &Word, quality: i32, today: NaiveDate) -> Sm2Result {
+pub fn calculate_sm2_at_with_speed(
+    card: &Word,
+    quality: i32,
+    today: NaiveDate,
+    speed: &str,
+) -> Sm2Result {
     let q = normalize_quality(quality);
     let mut repetition = card.repetition.max(0);
     let previous_interval = card.interval.max(0);
@@ -98,7 +134,8 @@ pub fn calculate_sm2_at(card: &Word, quality: i32, today: NaiveDate) -> Sm2Resul
         1
     } else {
         ease_factor = compute_next_ease_factor(ease_factor, q);
-        let next_interval = compute_passing_interval(repetition, previous_interval, ease_factor, q);
+        let next_interval =
+            compute_passing_interval(repetition, previous_interval, ease_factor, q, speed);
         repetition += 1;
         next_interval
     };
@@ -115,8 +152,18 @@ pub fn calculate_sm2_at(card: &Word, quality: i32, today: NaiveDate) -> Sm2Resul
     }
 }
 
+#[allow(dead_code)]
+pub fn calculate_sm2_at(card: &Word, quality: i32, today: NaiveDate) -> Sm2Result {
+    calculate_sm2_at_with_speed(card, quality, today, SM2_SPEED_STANDARD)
+}
+
+pub fn calculate_sm2_with_speed(card: &Word, quality: i32, speed: &str) -> Sm2Result {
+    calculate_sm2_at_with_speed(card, quality, Local::now().date_naive(), speed)
+}
+
+#[allow(dead_code)]
 pub fn calculate_sm2(card: &Word, quality: i32) -> Sm2Result {
-    calculate_sm2_at(card, quality, Local::now().date_naive())
+    calculate_sm2_with_speed(card, quality, SM2_SPEED_STANDARD)
 }
 
 pub fn format_interval_label(days: i64, ui_lang: &str) -> String {
@@ -141,14 +188,35 @@ pub fn format_interval_label(days: i64, ui_lang: &str) -> String {
     format!("{months} tháng")
 }
 
-pub fn preview_next_intervals(card: &Word, ui_lang: &str) -> IntervalPreviews {
+pub fn preview_next_intervals_with_speed(
+    card: &Word,
+    ui_lang: &str,
+    speed: &str,
+) -> IntervalPreviews {
     let today = Local::now().date_naive();
     IntervalPreviews {
-        again: format_interval_label(calculate_sm2_at(card, RATING_AGAIN, today).interval, ui_lang),
-        hard: format_interval_label(calculate_sm2_at(card, RATING_HARD, today).interval, ui_lang),
-        good: format_interval_label(calculate_sm2_at(card, RATING_GOOD, today).interval, ui_lang),
-        easy: format_interval_label(calculate_sm2_at(card, RATING_EASY, today).interval, ui_lang),
+        again: format_interval_label(
+            calculate_sm2_at_with_speed(card, RATING_AGAIN, today, speed).interval,
+            ui_lang,
+        ),
+        hard: format_interval_label(
+            calculate_sm2_at_with_speed(card, RATING_HARD, today, speed).interval,
+            ui_lang,
+        ),
+        good: format_interval_label(
+            calculate_sm2_at_with_speed(card, RATING_GOOD, today, speed).interval,
+            ui_lang,
+        ),
+        easy: format_interval_label(
+            calculate_sm2_at_with_speed(card, RATING_EASY, today, speed).interval,
+            ui_lang,
+        ),
     }
+}
+
+#[allow(dead_code)]
+pub fn preview_next_intervals(card: &Word, ui_lang: &str) -> IntervalPreviews {
+    preview_next_intervals_with_speed(card, ui_lang, SM2_SPEED_STANDARD)
 }
 
 #[cfg(test)]
@@ -219,5 +287,52 @@ mod tests {
         assert!(is_word_due_on(&card, "2026-12-11"));
         assert!(is_word_due_on(&card, "2026-12-12"));
         assert!(!is_word_due_on(&card, "2026-12-10"));
+    }
+
+    #[test]
+    fn sm2_gentle_schedule_uses_softer_early_steps() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+
+        let rep0 = sample_word(0, 0, 2.5);
+        assert_eq!(
+            calculate_sm2_at_with_speed(&rep0, RATING_HARD, today, SM2_SPEED_GENTLE).interval,
+            1
+        );
+        assert_eq!(
+            calculate_sm2_at_with_speed(&rep0, RATING_GOOD, today, SM2_SPEED_GENTLE).interval,
+            1
+        );
+        assert_eq!(
+            calculate_sm2_at_with_speed(&rep0, RATING_EASY, today, SM2_SPEED_GENTLE).interval,
+            3
+        );
+
+        let rep1 = sample_word(1, 1, 2.5);
+        assert_eq!(
+            calculate_sm2_at_with_speed(&rep1, RATING_HARD, today, SM2_SPEED_GENTLE).interval,
+            2
+        );
+        assert_eq!(
+            calculate_sm2_at_with_speed(&rep1, RATING_GOOD, today, SM2_SPEED_GENTLE).interval,
+            3
+        );
+        assert_eq!(
+            calculate_sm2_at_with_speed(&rep1, RATING_EASY, today, SM2_SPEED_GENTLE).interval,
+            6
+        );
+
+        let rep2 = sample_word(2, 3, 2.5);
+        assert_eq!(
+            calculate_sm2_at_with_speed(&rep2, RATING_HARD, today, SM2_SPEED_GENTLE).interval,
+            4
+        );
+        assert_eq!(
+            calculate_sm2_at_with_speed(&rep2, RATING_GOOD, today, SM2_SPEED_GENTLE).interval,
+            6
+        );
+        assert_eq!(
+            calculate_sm2_at_with_speed(&rep2, RATING_EASY, today, SM2_SPEED_GENTLE).interval,
+            10
+        );
     }
 }

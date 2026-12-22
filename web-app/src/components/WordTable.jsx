@@ -41,6 +41,7 @@ export default function WordTable({
   uiLang = 'vi',
   showStructure = false,
   resetScrollKey = '',
+  leechWordIds = null,
 }) {
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
@@ -406,6 +407,7 @@ export default function WordTable({
                 lang={lang}
                 uiLang={uiLang}
                 showStructure={showStructure}
+                isLeech={Boolean(leechWordIds?.has?.(item.id))}
                 t={t}
                 onStartEdit={handleStartEdit}
                 onCancelEdit={handleCancelEdit}

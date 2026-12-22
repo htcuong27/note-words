@@ -1,3 +1,5 @@
+import { previewNextIntervals, RATING } from './sm2';
+
 const HOST_ID = 'notewords-extension-shadow-host';
 const MAX_VISIBLE_TOASTS = 3;
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -299,9 +301,170 @@ const SHADOW_STYLES = `
     border-color: #e11d48;
   }
 
+  .nw-recall {
+    position: fixed;
+    display: none;
+    width: 288px;
+    max-width: calc(100vw - 16px);
+    padding: 12px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.99);
+    border: 1px solid #e5dfd5;
+    box-shadow: 0 16px 36px -8px rgba(28, 25, 23, 0.28);
+    color: #1c1917;
+    pointer-events: auto;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .nw-recall.visible {
+    display: block;
+  }
+
+  .nw-recall-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .nw-recall-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .nw-recall-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 9999px;
+    font-size: 10px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .nw-recall-badge.due {
+    background: #dbeafe;
+    color: #1e40af;
+  }
+
+  .nw-recall-badge.leech {
+    background: #ffe4e6;
+    color: #9f1239;
+  }
+
+  .nw-recall-badge.saved {
+    background: #f5f5f4;
+    color: #57534e;
+  }
+
+  .nw-recall-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .nw-recall-prompt {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: #faf8f4;
+    border: 1px dashed #d6cfc2;
+    color: #57534e;
+    font-size: 12px;
+    text-align: center;
+  }
+
+  .nw-recall-reveal-btn {
+    margin-top: 8px;
+    width: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 7px 12px;
+    border: 1px solid #1e40af;
+    border-radius: 10px;
+    background: #1d4ed8;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+
+  .nw-recall-reveal-btn:hover {
+    background: #1e40af;
+  }
+
+  .nw-recall-context {
+    margin-top: 6px;
+    font-size: 11px;
+    color: #57534e;
+    line-height: 1.4;
+    font-style: italic;
+  }
+
+  .nw-recall-rate-grid {
+    margin-top: 10px;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 5px;
+  }
+
+  .nw-recall-rate-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    padding: 6px 4px;
+    border-radius: 9px;
+    border: 1px solid #e5dfd5;
+    background: #faf8f4;
+    color: #1c1917;
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 700;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+
+  .nw-recall-rate-btn span.nw-interval {
+    font-size: 9px;
+    font-weight: 500;
+    color: #78716c;
+  }
+
+  .nw-recall-rate-btn.again:hover {
+    background: #ffe4e6;
+    border-color: #fda4af;
+    color: #9f1239;
+  }
+
+  .nw-recall-rate-btn.hard:hover {
+    background: #fef3c7;
+    border-color: #fcd34d;
+    color: #92400e;
+  }
+
+  .nw-recall-rate-btn.good:hover {
+    background: #dbeafe;
+    border-color: #93c5fd;
+    color: #1e40af;
+  }
+
+  .nw-recall-rate-btn.easy:hover {
+    background: #d1fae5;
+    border-color: #6ee7b7;
+    color: #065f46;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .nw-speak-btn,
-    .nw-btn {
+    .nw-btn,
+    .nw-recall-reveal-btn,
+    .nw-recall-rate-btn {
       transition: none;
     }
   }
@@ -376,9 +539,11 @@ export function createShadowUi({
   let lookupBtn = null;
   let floatBtn = null;
   let popoverEl = null;
+  let recallEl = null;
   let toastStackEl = null;
   let toolbarTween = null;
   let toolbarVisible = false;
+  let recallVisible = false;
   let lastAnchorRect = null;
   const activeToasts = [];
 
@@ -467,6 +632,13 @@ export function createShadowUi({
       e.stopPropagation();
     });
 
+    recallEl = document.createElement('div');
+    recallEl.className = 'nw-recall';
+    recallEl.setAttribute('role', 'dialog');
+    recallEl.addEventListener('mousedown', (e) => {
+      e.stopPropagation();
+    });
+
     toastStackEl = document.createElement('div');
     toastStackEl.className = 'nw-toast-stack';
 
@@ -479,6 +651,7 @@ export function createShadowUi({
     shadowRoot.appendChild(style);
     shadowRoot.appendChild(toolbarEl);
     shadowRoot.appendChild(popoverEl);
+    shadowRoot.appendChild(recallEl);
     shadowRoot.appendChild(toastStackEl);
 
     (document.documentElement || document.body).appendChild(hostEl);
@@ -806,14 +979,230 @@ export function createShadowUi({
     }, duration);
   }
 
+  function hideRecallPopover() {
+    recallVisible = false;
+    if (recallEl) {
+      recallEl.classList.remove('visible');
+      recallEl.textContent = '';
+    }
+  }
+
+  function isRecallVisible() {
+    return recallVisible;
+  }
+
+  function positionRecallPopover(rect) {
+    if (!recallEl || !rect) return;
+    const margin = 10;
+    const width = 288;
+    const height = recallEl.offsetHeight || 160;
+
+    let top = rect.bottom + margin;
+    if (top + height > window.innerHeight - margin) {
+      top = Math.max(margin, rect.top - height - margin);
+    }
+    let left = rect.left + rect.width / 2 - width / 2;
+    left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
+
+    recallEl.style.top = `${Math.round(top)}px`;
+    recallEl.style.left = `${Math.round(left)}px`;
+  }
+
+  function showRecallPopover({
+    wordItem,
+    rect,
+    kind = 'due',
+    uiLang = 'vi',
+    onSpeakWord,
+    onRateWord,
+  }) {
+    if (!wordItem || !rect) return;
+    ensureMounted();
+    hideToolbar();
+
+    const copy = getCopy();
+    let revealed = false;
+
+    function render() {
+      recallEl.textContent = '';
+
+      const head = document.createElement('div');
+      head.className = 'nw-recall-head';
+
+      const titleWrap = document.createElement('div');
+      titleWrap.className = 'nw-recall-title-wrap';
+
+      const wordEl = document.createElement('div');
+      wordEl.className = 'nw-pop-word';
+      wordEl.textContent = String(wordItem.word || '');
+      titleWrap.appendChild(wordEl);
+
+      const badge = document.createElement('span');
+      badge.className = `nw-recall-badge ${kind}`;
+      badge.textContent =
+        kind === 'leech'
+          ? copy.recallLeechBadge
+          : kind === 'due'
+            ? copy.recallDueBadge
+            : copy.recallSavedBadge;
+      titleWrap.appendChild(badge);
+
+      const actions = document.createElement('div');
+      actions.className = 'nw-recall-actions';
+
+      if (isSpeechSupported() && typeof onSpeakWord === 'function') {
+        const spkBtn = document.createElement('button');
+        spkBtn.type = 'button';
+        spkBtn.className = 'nw-speak-btn';
+        spkBtn.title = copy.recallSpeakTitle;
+        spkBtn.setAttribute('aria-label', copy.recallSpeakTitle);
+        spkBtn.appendChild(createSpeakerSvg());
+        spkBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          spkBtn.classList.add('speaking');
+          setTimeout(() => spkBtn.classList.remove('speaking'), 700);
+          onSpeakWord(wordItem.word);
+        });
+        actions.appendChild(spkBtn);
+      }
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'nw-pop-close';
+      closeBtn.setAttribute('aria-label', copy.recallClose);
+      closeBtn.textContent = '×';
+      closeBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        hideRecallPopover();
+      });
+      actions.appendChild(closeBtn);
+
+      head.appendChild(titleWrap);
+      head.appendChild(actions);
+      recallEl.appendChild(head);
+
+      if (!revealed) {
+        const prompt = document.createElement('div');
+        prompt.className = 'nw-recall-prompt';
+        prompt.textContent = copy.recallPrompt;
+        recallEl.appendChild(prompt);
+
+        const revealBtn = document.createElement('button');
+        revealBtn.type = 'button';
+        revealBtn.className = 'nw-recall-reveal-btn';
+        revealBtn.textContent = copy.recallShowMeaning;
+        revealBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          revealed = true;
+          render();
+          positionRecallPopover(rect);
+        });
+        recallEl.appendChild(revealBtn);
+      } else {
+        const phonetic = String(wordItem.phonetic || '').trim();
+        const posList = String(wordItem.partOfSpeech || '')
+          .split(/[,;/|]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 3);
+
+        if (phonetic || posList.length > 0) {
+          const meta = document.createElement('div');
+          meta.className = 'nw-pop-meta';
+          if (phonetic) {
+            const ipaEl = document.createElement('span');
+            ipaEl.className = 'nw-pop-ipa';
+            ipaEl.textContent = phonetic;
+            meta.appendChild(ipaEl);
+          }
+          for (const pos of posList) {
+            const pill = document.createElement('span');
+            pill.className = 'nw-pop-pos';
+            pill.textContent = pos;
+            meta.appendChild(pill);
+          }
+          recallEl.appendChild(meta);
+        }
+
+        const meaning = String(wordItem.meaning || '').trim();
+        const meaningEl = document.createElement('div');
+        if (meaning) {
+          meaningEl.className = 'nw-pop-meaning';
+          meaningEl.textContent = meaning;
+        } else {
+          meaningEl.className = 'nw-pop-muted';
+          meaningEl.textContent = copy.recallNoMeaning;
+        }
+        recallEl.appendChild(meaningEl);
+
+        const context = String(wordItem.context || '').trim();
+        if (context && context.toLowerCase() !== String(wordItem.word || '').toLowerCase()) {
+          const ctxEl = document.createElement('div');
+          ctxEl.className = 'nw-recall-context';
+          ctxEl.textContent = context.length > 140 ? `${context.slice(0, 140)}…` : context;
+          recallEl.appendChild(ctxEl);
+        }
+
+        const intervals = previewNextIntervals(wordItem, uiLang);
+        const rateGrid = document.createElement('div');
+        rateGrid.className = 'nw-recall-rate-grid';
+
+        const rateDefs = [
+          { key: 'again', label: copy.recallAgain, quality: RATING.AGAIN },
+          { key: 'hard', label: copy.recallHard, quality: RATING.HARD },
+          { key: 'good', label: copy.recallGood, quality: RATING.GOOD },
+          { key: 'easy', label: copy.recallEasy, quality: RATING.EASY },
+        ];
+
+        for (const def of rateDefs) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `nw-recall-rate-btn ${def.key}`;
+
+          const lbl = document.createElement('span');
+          lbl.textContent = def.label;
+          btn.appendChild(lbl);
+
+          const intv = document.createElement('span');
+          intv.className = 'nw-interval';
+          intv.textContent = intervals[def.quality] || '';
+          btn.appendChild(intv);
+
+          btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            hideRecallPopover();
+            if (typeof onRateWord === 'function') {
+              onRateWord(wordItem, def.quality);
+            }
+          });
+          rateGrid.appendChild(btn);
+        }
+
+        recallEl.appendChild(rateGrid);
+      }
+    }
+
+    render();
+    recallEl.classList.add('visible');
+    recallVisible = true;
+    positionRecallPopover(rect);
+  }
+
   return {
     isHostEvent,
     isVisible,
+    isRecallVisible,
     updateLabels,
     positionToolbar,
     showLookupLoading,
     showLookupResult,
     hidePopover,
+    showRecallPopover,
+    hideRecallPopover,
     setSavingState,
     hideToolbar,
     showToast,

@@ -4,12 +4,13 @@ use std::sync::Arc;
 use chrono::Utc;
 use tauri::{AppHandle, Emitter, State};
 
+use crate::d1_client;
 use crate::gas_client;
 use crate::logger;
 use crate::models::{
     AddWordInput, AppConfig, AppStateSnapshot, AuthSession, BackfillPosResult, EditWordInput,
-    FillCheckResult, ImportResult, IntervalPreviews, PhoneticInfo, ReviewAnalytics,
-    ReviewWordInput, ReviewWordOutput, SyncResult, Word,
+    FillCheckResult, ImportResult, IntervalPreviews, LeechWord, PhoneticInfo, ReviewAnalytics,
+    ReviewWordInput, ReviewWordOutput, StorageStats, SyncResult, Word, WordSynonymsEntry,
 };
 use crate::oauth;
 use crate::phonetics;
@@ -17,6 +18,7 @@ use crate::scanner::{self, ScannerStatus};
 use crate::sm2;
 use crate::speech::SpeechPlayer;
 use crate::storage::LocalStore;
+use crate::synonyms;
 use crate::system;
 use crate::tray;
 use crate::word_fill;
@@ -81,6 +83,26 @@ pub fn save_config(
     normalized.spelling_mode = match normalized.spelling_mode.as_str() {
         "off" | "fill" | "full" => normalized.spelling_mode,
         _ => "fill".to_string(),
+    };
+    normalized.sm2_speed = match normalized.sm2_speed.trim().to_lowercase().as_str() {
+        "gentle" => sm2::SM2_SPEED_GENTLE.to_string(),
+        _ => sm2::SM2_SPEED_STANDARD.to_string(),
+    };
+    normalized.ai_mode = match normalized.ai_mode.trim().to_lowercase().as_str() {
+        "byok" => "byok".to_string(),
+        "off" => "off".to_string(),
+        _ => "auto".to_string(),
+    };
+    normalized.ai_cefr_level = match normalized.ai_cefr_level.trim().to_uppercase().as_str() {
+        "B1" => "B1".to_string(),
+        "C1" => "C1".to_string(),
+        _ => "B2".to_string(),
+    };
+    normalized.gemini_api_key = normalized.gemini_api_key.trim().to_string();
+    normalized.sync_backend = if normalized.sync_backend.trim().eq_ignore_ascii_case("d1") {
+        "d1".to_string()
+    } else {
+        "gas".to_string()
     };
     normalized.google_client_id = normalized.google_client_id.trim().to_string();
     if normalized.quick_capture_shortcut.trim().is_empty() {
@@ -405,7 +427,7 @@ pub async fn review_word(
         .get_word_by_id(&input.id)?
         .ok_or_else(|| "Word not found.".to_string())?;
 
-    let sm2_result = sm2::calculate_sm2(&word, input.quality);
+    let sm2_result = sm2::calculate_sm2_with_speed(&word, input.quality, &config.sm2_speed);
     word.repetition = sm2_result.repetition;
     word.interval = sm2_result.interval;
     word.ease_factor = sm2_result.ease_factor;
@@ -480,8 +502,44 @@ pub async fn review_word(
 }
 
 #[tauri::command]
-pub fn preview_intervals(word: Word, ui_lang: String) -> IntervalPreviews {
-    sm2::preview_next_intervals(&word, &ui_lang)
+pub fn preview_intervals(
+    services: State<'_, AppServices>,
+    word: Word,
+    ui_lang: String,
+    speed: Option<String>,
+) -> IntervalPreviews {
+    let resolved_speed = speed
+        .or_else(|| services.store.get_config().ok().map(|c| c.sm2_speed))
+        .unwrap_or_else(|| sm2::SM2_SPEED_STANDARD.to_string());
+    sm2::preview_next_intervals_with_speed(&word, &ui_lang, &resolved_speed)
+}
+
+#[tauri::command]
+pub fn get_leeches(
+    services: State<'_, AppServices>,
+    lang: Option<String>,
+) -> Result<Vec<LeechWord>, String> {
+    let config = services.store.get_config()?;
+    let target_lang = lang.unwrap_or(config.lang);
+    services.store.get_leeches(&target_lang)
+}
+
+#[tauri::command]
+pub fn get_storage_stats(
+    services: State<'_, AppServices>,
+    lang: Option<String>,
+) -> Result<StorageStats, String> {
+    let config = services.store.get_config()?;
+    let target_lang = lang.unwrap_or(config.lang);
+    services.store.get_stats(&target_lang)
+}
+
+#[tauri::command]
+pub async fn get_word_synonyms_batch(
+    services: State<'_, AppServices>,
+    words: Vec<String>,
+) -> Result<HashMap<String, WordSynonymsEntry>, String> {
+    Ok(synonyms::get_word_synonyms_batch(&services.http, &services.store, words).await)
 }
 
 #[tauri::command]
@@ -583,6 +641,182 @@ pub fn stop_speaking(services: State<'_, AppServices>) {
     services.speech.stop();
 }
 
+pub async fn run_sync_with_d1(
+    app: &AppHandle,
+    services: &AppServices,
+    config: &mut AppConfig,
+) -> Result<SyncResult, String> {
+    let lang = config.lang.clone();
+    let session = services
+        .store
+        .get_auth_session()?
+        .ok_or_else(|| "Please sign in before syncing with Cloudflare D1.".to_string())?;
+
+    let today = sm2::get_today_date_string();
+    let pending = services.store.list_pending_ops()?;
+    let mut pushed_ops = 0usize;
+    let mut d1_ops: Vec<d1_client::D1SyncOp> = Vec::new();
+    let mut op_by_id: HashMap<String, &crate::storage::PendingOp> = HashMap::new();
+
+    for op in &pending {
+        let parsed: serde_json::Value =
+            serde_json::from_str(&op.payload_json).unwrap_or(serde_json::Value::Null);
+        let op_lang = parsed.get("lang").and_then(|v| v.as_str()).unwrap_or(&lang);
+        if op_lang != lang {
+            continue;
+        }
+        let mapped = match op.op_type.as_str() {
+            "ADD_WORD" => serde_json::from_value::<AddWordInput>(
+                parsed.get("input").cloned().unwrap_or_default(),
+            )
+            .ok()
+            .map(|input| d1_client::D1SyncOp {
+                client_op_id: op.id.to_string(),
+                op_type: "ADD".to_string(),
+                payload: serde_json::json!({
+                    "id": parsed.get("localId").and_then(|v| v.as_str()).unwrap_or(""),
+                    "word": input.word.trim(),
+                    "meaning": input.meaning.trim(),
+                    "context": input.context.trim(),
+                    "sourceUrl": input.source_url.trim(),
+                    "phonetic": input.phonetic.trim(),
+                    "partOfSpeech": input.part_of_speech.trim(),
+                }),
+            }),
+            "EDIT_WORD" => serde_json::from_value::<EditWordInput>(
+                parsed.get("input").cloned().unwrap_or_default(),
+            )
+            .ok()
+            .map(|input| {
+                let mut p = serde_json::to_value(&input).unwrap_or_default();
+                if let Some(obj) = p.as_object_mut() {
+                    obj.retain(|_, v| !v.is_null());
+                }
+                d1_client::D1SyncOp {
+                    client_op_id: op.id.to_string(),
+                    op_type: "EDIT".to_string(),
+                    payload: p,
+                }
+            }),
+            "DELETE_WORD" => parsed
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(|raw_id| d1_client::D1SyncOp {
+                    client_op_id: op.id.to_string(),
+                    op_type: "DELETE".to_string(),
+                    payload: serde_json::json!({ "id": raw_id }),
+                }),
+            "UPDATE_REVIEW" => {
+                let raw_id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let quality = parsed.get("quality").and_then(|v| v.as_i64()).unwrap_or(4);
+                serde_json::from_value::<crate::models::Sm2Result>(
+                    parsed.get("sm2").cloned().unwrap_or_default(),
+                )
+                .ok()
+                .map(|sm2_res| d1_client::D1SyncOp {
+                    client_op_id: op.id.to_string(),
+                    op_type: "REVIEW".to_string(),
+                    payload: serde_json::json!({
+                        "id": raw_id,
+                        "quality": quality,
+                        "sm2Mode": config.sm2_speed,
+                        "repetition": sm2_res.repetition,
+                        "interval": sm2_res.interval,
+                        "easeFactor": sm2_res.ease_factor,
+                        "nextReviewDate": sm2_res.next_review_date,
+                        "lastReviewedAt": sm2_res.last_reviewed_at,
+                        "reviewDate": today,
+                    }),
+                })
+            }
+            _ => None,
+        };
+        if let Some(d1_op) = mapped {
+            op_by_id.insert(d1_op.client_op_id.clone(), op);
+            d1_ops.push(d1_op);
+        }
+    }
+
+    let chunks: Vec<&[d1_client::D1SyncOp]> = if d1_ops.is_empty() {
+        vec![&[]]
+    } else {
+        d1_ops.chunks(d1_client::MAX_D1_BATCH_OPS).collect()
+    };
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let is_last = idx + 1 == chunks.len();
+        let since_ms = if is_last { config.d1_sync_cursor } else { 0 };
+        let res = d1_client::sync_delta(
+            &services.http,
+            &session,
+            &lang,
+            since_ms,
+            &today,
+            &config.sm2_speed,
+            chunk,
+        )
+        .await?;
+
+        for item in res.results {
+            let Ok(op_id) = item.client_op_id.parse::<i64>() else {
+                continue;
+            };
+            if item.ok {
+                if let (Some(saved), Some(orig)) = (item.word, op_by_id.get(&item.client_op_id)) {
+                    if orig.op_type == "ADD_WORD" {
+                        if let Ok(parsed) =
+                            serde_json::from_str::<serde_json::Value>(&orig.payload_json)
+                        {
+                            if let Some(lid) = parsed.get("localId").and_then(|v| v.as_str()) {
+                                let _ = services.store.replace_local_word(lid, &lang, &saved);
+                            }
+                        }
+                    }
+                }
+                let _ = services.store.remove_pending_op(op_id);
+                pushed_ops += 1;
+            } else {
+                logger::log_warn(
+                    "D1_SYNC",
+                    format!("Op {} failed [{}]: {}", item.client_op_id, item.code, item.error),
+                );
+            }
+        }
+
+        if is_last {
+            if res.full_sync {
+                services.store.merge_words_for_lang(&lang, &res.upserted)?;
+            } else {
+                services
+                    .store
+                    .apply_delta_for_lang(&lang, &res.upserted, &res.deleted_ids)?;
+            }
+            if res.server_time > 0 {
+                config.d1_sync_cursor = res.server_time;
+            }
+        }
+    }
+
+    let now = Utc::now().timestamp();
+    config.last_synced_at = now;
+    services.store.save_config(config)?;
+
+    let merged_words = services.store.list_words(&lang, false, None)?;
+    let due_count = merged_words
+        .iter()
+        .filter(|w| sm2::is_word_due_on(w, &today))
+        .count();
+    tray::update_tray_due_badge(app, due_count);
+
+    Ok(SyncResult {
+        words: merged_words,
+        due_count,
+        synced_at: now,
+        pushed_ops,
+        source: "d1".to_string(),
+    })
+}
+
 pub async fn run_sync_with_cloud(
     app: &AppHandle,
     services: &AppServices,
@@ -591,6 +825,10 @@ pub async fn run_sync_with_cloud(
 
     let mut config = services.store.get_config()?;
     let lang = config.lang.clone();
+
+    if config.sync_backend.eq_ignore_ascii_case("d1") {
+        return run_sync_with_d1(app, services, &mut config).await;
+    }
 
     if config.gas_url.trim().is_empty() {
         let words = services.store.list_words(&lang, false, None)?;

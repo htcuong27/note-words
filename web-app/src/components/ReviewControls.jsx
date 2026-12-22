@@ -21,6 +21,7 @@ export default function ReviewControls({
   onStartPractice,
   onSkipToRate,
   onRate,
+  suggestedQuality = null,
   uiLang = 'vi',
 }) {
   const t = getTranslations(uiLang).controls;
@@ -121,6 +122,7 @@ export default function ReviewControls({
         {REVIEW_OPTIONS.map((opt, idx) => {
           const primaryLabel = uiLang === 'en' ? opt.label : opt.viLabel;
           const secondaryLabel = uiLang === 'en' ? opt.enSubLabel : opt.label;
+          const isSuggested = suggestedQuality === opt.quality;
           return (
             <m.button
               key={opt.key}
@@ -135,7 +137,9 @@ export default function ReviewControls({
               whileHover={{ y: -2 }}
               whileTap={{ scale: 0.97 }}
               onClick={() => onRate(opt.quality)}
-              className={`group flex cursor-pointer flex-col items-center justify-center rounded-xl border px-3 py-3 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${BUTTON_STYLES[opt.key]}`}
+              className={`group flex cursor-pointer flex-col items-center justify-center rounded-xl border px-3 py-3 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${BUTTON_STYLES[opt.key]} ${
+                isSuggested ? 'ring-2 ring-amber-500/70 ring-offset-1' : ''
+              }`}
             >
               <div className="flex items-center gap-1.5">
                 <span className="text-sm font-bold">{primaryLabel}</span>

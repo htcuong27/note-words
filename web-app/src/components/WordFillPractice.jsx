@@ -13,13 +13,19 @@ import WordBlankInputs from './wordFill/WordBlankInputs';
 import WrongAnswerFeedback from './wordFill/WrongAnswerFeedback';
 import PartOfSpeechBadge from './PartOfSpeechBadge';
 import { getTranslations } from '../utils/i18n';
-import { isSpeechSupported, speakWord, stopSpeaking } from '../utils/speech';
+import { isSpeechSupported, speakWord, speakWordAndWait, stopSpeaking } from '../utils/speech';
+import { fetchSynonyms } from '../utils/synonyms';
 import {
   SPELLING_MODES,
+  canRevealLetterHint,
   checkFillAnswer,
   checkFullWordAnswer,
   getFillableIndices,
+  getMinHiddenChars,
+  getRemainingHiddenCount,
+  pickNextHintIndex,
 } from '../utils/wordFill';
+import PhoneticBadge from './PhoneticBadge';
 
 export default function WordFillPractice({
   card,
@@ -39,11 +45,23 @@ export default function WordFillPractice({
   const [failedFullAnswer, setFailedFullAnswer] = useState(null);
   const [speakingKind, setSpeakingKind] = useState(''); // '' | 'word' | 'slow'
   const [hintsUsed, setHintsUsed] = useState(0);
+  const [hintedIndices, setHintedIndices] = useState([]);
+  const [showTier2Ipa, setShowTier2Ipa] = useState(false);
+  const [cachedSynonyms, setCachedSynonyms] = useState([]);
+  const [advancing, setAdvancing] = useState(false);
   const inputRefs = useRef({});
   const fullInputRef = useRef(null);
   const continueBtnRef = useRef(null);
   const passedRef = useRef(false);
+  const mountedRef = useRef(true);
   const lastFocusedBlankIdxRef = useRef(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const isFailed = isFullMode
     ? failedFullAnswer !== null
@@ -62,7 +80,51 @@ export default function WordFillPractice({
     () => getFillableIndices(card?.word).length,
     [card?.word]
   );
+  const fillableIndices = useMemo(
+    () => getFillableIndices(card?.word),
+    [card?.word]
+  );
   const blankSet = useMemo(() => new Set(blankIndices), [blankIndices]);
+
+  const revealedIndexSet = useMemo(() => {
+    const set = new Set();
+    if (isFullMode) {
+      for (const idx of hintedIndices) set.add(idx);
+      return set;
+    }
+    for (const idx of fillableIndices) {
+      if (!blankSet.has(idx)) set.add(idx);
+    }
+    for (const idx of hintedIndices) set.add(idx);
+    return set;
+  }, [isFullMode, fillableIndices, blankSet, hintedIndices]);
+
+  const minHiddenChars = useMemo(
+    () => getMinHiddenChars(totalFillable),
+    [totalFillable]
+  );
+  const remainingHiddenCount = useMemo(
+    () => getRemainingHiddenCount(card?.word, revealedIndexSet),
+    [card?.word, revealedIndexSet]
+  );
+  const canHint = useMemo(
+    () => canRevealLetterHint(card?.word, revealedIndexSet),
+    [card?.word, revealedIndexSet]
+  );
+  const hintsLeft = Math.max(0, remainingHiddenCount - minHiddenChars);
+
+  const hintMaskPreview = useMemo(() => {
+    if (!isFullMode || hintedIndices.length === 0) return '';
+    const chars = Array.from(String(card?.word || ''));
+    const fillableSet = new Set(fillableIndices);
+    const hSet = new Set(hintedIndices);
+    return chars
+      .map((ch, idx) => {
+        if (!fillableSet.has(idx)) return ch;
+        return hSet.has(idx) ? ch : '_';
+      })
+      .join(' ');
+  }, [isFullMode, hintedIndices, card?.word, fillableIndices]);
 
   useEffect(() => {
     setInputs({});
@@ -70,6 +132,9 @@ export default function WordFillPractice({
     setFailedWrongIndices(null);
     setFailedFullAnswer(null);
     setHintsUsed(0);
+    setHintedIndices([]);
+    setShowTier2Ipa(false);
+    setCachedSynonyms([]);
     if (isFullMode) {
       requestAnimationFrame(() => {
         fullInputRef.current?.focus();
@@ -83,6 +148,23 @@ export default function WordFillPractice({
   }, [card?.id, blankIndices, isFullMode]);
 
   useEffect(() => {
+    if (canHint || !card?.word) return;
+    let cancelled = false;
+    fetchSynonyms(card.word)
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res?.synonyms) ? res.synonyms.slice(0, 3) : [];
+        setCachedSynonyms(list);
+      })
+      .catch(() => {
+        if (!cancelled) setCachedSynonyms([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canHint, card?.word]);
+
+  useEffect(() => {
     if (!isFailed) return;
 
     requestAnimationFrame(() => {
@@ -91,17 +173,18 @@ export default function WordFillPractice({
     const onKeyDown = (e) => {
       if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
-        onWrongRequeue?.();
+        onWrongRequeue?.({ hintsUsed, gaveUp: false });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isFailed, onWrongRequeue]);
+  }, [isFailed, onWrongRequeue, hintsUsed]);
 
   useEffect(() => {
     passedRef.current = false;
+    setAdvancing(false);
     setFailedWrongIndices(null);
     setFailedFullAnswer(null);
     return () => {
@@ -112,8 +195,31 @@ export default function WordFillPractice({
     };
   }, [card?.id]);
 
+  const completeWordAndAdvance = useCallback(
+    async (nextHintsCount = hintsUsed) => {
+      if (passedRef.current) return;
+      passedRef.current = true;
+      setFailedWrongIndices(null);
+      setFailedFullAnswer(null);
+      setAdvancing(true);
+
+      if (card?.word) {
+        await speakWordAndWait(card.word, lang, {
+          rate: 0.95,
+          timeoutMs: 1800,
+          postDelayMs: 180,
+        });
+      }
+
+      if (!mountedRef.current) return;
+      onSuccess?.({ hintsUsed: nextHintsCount, gaveUp: false, spoken: true });
+    },
+    [card?.word, lang, onSuccess, hintsUsed]
+  );
+
   const tryAutoAdvance = useCallback(
-    (nextInputs) => {
+    (nextInputs, nextHintsCount = hintsUsed) => {
+      if (passedRef.current) return true;
       const filledAll =
         blankIndices.length > 0 &&
         blankIndices.every((idx) => String(nextInputs[idx] || '').trim().length > 0);
@@ -122,68 +228,75 @@ export default function WordFillPractice({
       const { isCorrect } = checkFillAnswer(card?.word, blankIndices, nextInputs);
       if (!isCorrect) return false;
 
-      setFailedWrongIndices(null);
-      passedRef.current = true;
-      onSuccess?.();
+      completeWordAndAdvance(nextHintsCount);
       return true;
     },
-    [blankIndices, card?.word, onSuccess]
+    [blankIndices, card?.word, hintsUsed, completeWordAndAdvance]
   );
 
   const handleHint = useCallback(() => {
-    if (!card?.word || isFailed) return;
+    if (!card?.word || isFailed || !canHint) return;
 
     if (isFullMode) {
-      const expected = String(card.word || '').replace(/\s+/g, ' ').trim();
-      if (!expected) return;
-      const current = fullInput;
-      let matchLen = 0;
-      while (
-        matchLen < expected.length &&
-        matchLen < current.length &&
-        current[matchLen].toLocaleLowerCase() ===
-          expected[matchLen].toLocaleLowerCase()
-      ) {
-        matchLen += 1;
-      }
-      if (matchLen >= expected.length) return;
-      const nextVal = expected.slice(0, matchLen + 1);
-      setFullInput(nextVal);
+      const nextIdx = pickNextHintIndex(
+        card.word,
+        fillableIndices,
+        revealedIndexSet
+      );
+      if (nextIdx === -1) return;
+      setHintedIndices((prev) =>
+        prev.includes(nextIdx) ? prev : [...prev, nextIdx]
+      );
       setHintsUsed((c) => c + 1);
       requestAnimationFrame(() => fullInputRef.current?.focus());
       return;
     }
 
     const chars = Array.from(String(card.word || ''));
-    const targetPos = blankIndices.findIndex((idx) => {
-      const actual = String(inputs[idx] || '').trim().toLocaleLowerCase();
-      const expected = String(chars[idx] || '').toLocaleLowerCase();
-      return !actual || actual !== expected;
-    });
-    if (targetPos === -1) return;
+    const nextIdx = pickNextHintIndex(
+      card.word,
+      blankIndices,
+      revealedIndexSet
+    );
+    if (nextIdx === -1) return;
 
-    const targetIdx = blankIndices[targetPos];
     const nextInputs = {
       ...inputs,
-      [targetIdx]: chars[targetIdx] || '',
+      [nextIdx]: chars[nextIdx] || '',
     };
+    const nextHintsCount = hintsUsed + 1;
     setInputs(nextInputs);
-    setHintsUsed((c) => c + 1);
+    setHintedIndices((prev) =>
+      prev.includes(nextIdx) ? prev : [...prev, nextIdx]
+    );
+    setHintsUsed(nextHintsCount);
 
-    if (tryAutoAdvance(nextInputs)) {
+    if (tryAutoAdvance(nextInputs, nextHintsCount)) {
       return;
     }
 
+    const targetPos = blankIndices.indexOf(nextIdx);
     const nextEmptyPos = blankIndices.findIndex(
       (idx) => !String(nextInputs[idx] || '').trim()
     );
     const focusPos =
       nextEmptyPos !== -1
         ? nextEmptyPos
-        : Math.min(blankIndices.length - 1, targetPos + 1);
+        : Math.min(blankIndices.length - 1, Math.max(0, targetPos + 1));
     const focusEl = inputRefs.current[blankIndices[focusPos]];
     requestAnimationFrame(() => focusEl?.focus());
-  }, [blankIndices, card?.word, fullInput, inputs, isFailed, isFullMode, tryAutoAdvance]);
+  }, [
+    blankIndices,
+    card?.word,
+    canHint,
+    fillableIndices,
+    hintsUsed,
+    inputs,
+    isFailed,
+    isFullMode,
+    revealedIndexSet,
+    tryAutoAdvance,
+  ]);
 
   // Shortcut: H (outside inputs) or Alt+H (inside inputs) reveals 1 letter hint
   useEffect(() => {
@@ -331,7 +444,7 @@ export default function WordFillPractice({
   const handleSubmit = (e) => {
     e.preventDefault();
     if (isFailed) {
-      onWrongRequeue?.();
+      onWrongRequeue?.({ hintsUsed, gaveUp: false });
       return;
     }
     if (!allFilled) return;
@@ -342,9 +455,7 @@ export default function WordFillPractice({
         fullInput
       );
       if (isCorrect) {
-        setFailedFullAnswer(null);
-        passedRef.current = true;
-        onSuccess?.();
+        completeWordAndAdvance(hintsUsed);
       } else {
         setFailedFullAnswer(normalizedInput);
       }
@@ -357,9 +468,7 @@ export default function WordFillPractice({
       inputs
     );
     if (isCorrect) {
-      setFailedWrongIndices(null);
-      passedRef.current = true;
-      onSuccess?.();
+      completeWordAndAdvance(hintsUsed);
     } else {
       setFailedWrongIndices(wrongIndices);
     }
@@ -453,7 +562,12 @@ export default function WordFillPractice({
       <form onSubmit={handleSubmit} className="mt-4 space-y-5">
         <div className={isFailed ? 'nw-shake' : ''}>
           {isFullMode ? (
-            <div className="mx-auto max-w-md">
+            <div className="mx-auto max-w-md space-y-2.5">
+              {hintMaskPreview && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-center font-mono text-base font-bold tracking-[0.2em] text-amber-950">
+                  {hintMaskPreview}
+                </div>
+              )}
               <input
                 ref={fullInputRef}
                 type="text"
@@ -511,12 +625,65 @@ export default function WordFillPractice({
           )}
         </AnimatePresence>
 
+        {!isFailed && (
+          <div className="space-y-2 text-center">
+            <p
+              className={`text-xs font-medium ${
+                canHint ? 'text-stone-500' : 'text-amber-800'
+              }`}
+            >
+              {canHint
+                ? t.hintRemainingMsg(hintsLeft, minHiddenChars)
+                : t.hintLockedMsg(minHiddenChars)}
+            </p>
+
+            {!canHint && (
+              <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-amber-200/80 bg-amber-50/60 px-3 py-2 text-xs">
+                <span className="font-semibold text-amber-900">
+                  {t.tier2Label}
+                </span>
+                {speechAvailable && (
+                  <button
+                    type="button"
+                    onClick={() => handleSpeak(0.7)}
+                    className="cursor-pointer rounded-full border border-stone-200 bg-white px-2.5 py-0.5 font-semibold text-blue-700 hover:bg-blue-50"
+                  >
+                    {t.tier2SlowBtn}
+                  </button>
+                )}
+                {!showTier2Ipa ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowTier2Ipa(true)}
+                    className="cursor-pointer rounded-full border border-stone-200 bg-white px-2.5 py-0.5 font-semibold text-stone-700 hover:bg-stone-50"
+                  >
+                    {t.tier2IpaBtn}
+                  </button>
+                ) : (
+                  <PhoneticBadge
+                    word={card.word}
+                    phonetic={card.phonetic}
+                    lang={lang}
+                    uiLang={uiLang}
+                    size="sm"
+                  />
+                )}
+                {cachedSynonyms.length > 0 && (
+                  <span className="rounded-full border border-stone-200 bg-white px-2.5 py-0.5 font-medium text-stone-700">
+                    {t.tier2Synonym}: {cachedSynonyms.join(', ')}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           {!isFailed ? (
             <>
               <button
                 type="button"
-                onClick={onBackToCard}
+                onClick={() => onBackToCard?.({ hintsUsed, gaveUp: true })}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-sm font-medium text-stone-700 transition-colors hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-blue-700"
               >
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -526,9 +693,10 @@ export default function WordFillPractice({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={!canHint}
                   onClick={handleHint}
-                  title={t.hintTitle}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm font-semibold text-amber-900 transition-colors hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-amber-700"
+                  title={canHint ? t.hintTitle : t.hintLockedMsg(minHiddenChars)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm font-semibold text-amber-900 transition-colors hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Lightbulb className="h-4 w-4" aria-hidden="true" />
                   <span>{t.hintBtn}</span>
@@ -539,7 +707,7 @@ export default function WordFillPractice({
 
                 <button
                   type="submit"
-                  disabled={!allFilled}
+                  disabled={!allFilled || advancing}
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Check className="h-4 w-4" aria-hidden="true" />
@@ -551,7 +719,7 @@ export default function WordFillPractice({
             <button
               ref={continueBtnRef}
               type="button"
-              onClick={() => onWrongRequeue?.()}
+              onClick={() => onWrongRequeue?.({ hintsUsed, gaveUp: false })}
               className="mx-auto inline-flex w-full max-w-sm items-center justify-center gap-2 rounded-xl bg-rose-600 px-6 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600"
             >
               <span>{t.continueNextBtn}</span>

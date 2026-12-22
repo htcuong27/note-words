@@ -14,6 +14,7 @@ pub struct CloudUserProfile {
     pub gas_url: String,
     pub default_lang: String,
     pub ui_lang: String,
+    pub sync_backend: String,
 }
 
 #[derive(Debug, Clone)]
@@ -374,6 +375,11 @@ fn parse_cloud_profile_response(json_val: &Value) -> Option<CloudProfileResponse
                 "en".to_string()
             } else {
                 "vi".to_string()
+            },
+            sync_backend: if p.get("syncBackend").and_then(Value::as_str) == Some("d1") {
+                "d1".to_string()
+            } else {
+                "gas".to_string()
             },
         }
     });

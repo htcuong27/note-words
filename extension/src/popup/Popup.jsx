@@ -37,6 +37,7 @@ export default function Popup() {
   const [view, setView] = useState('words'); // 'words' | 'settings'
   const [uiLang, setUiLang] = useState('vi');
   const [gasUrl, setGasUrl] = useState('');
+  const [syncBackend, setSyncBackend] = useState('gas');
   const [authSession, setAuthSession] = useState(null);
   const [signingIn, setSigningIn] = useState(false);
   const [sheetLang, setSheetLang] = useState(DEFAULT_SHEET_LANG);
@@ -51,6 +52,8 @@ export default function Popup() {
 
   const [disabledDomains, setDisabledDomains] = useState([]);
   const [pausedUntil, setPausedUntil] = useState(0);
+  const [webHighlightEnabled, setWebHighlightEnabled] = useState(false);
+  const [webHighlightScope, setWebHighlightScope] = useState('due_only');
   const [currentHostname, setCurrentHostname] = useState('');
   const [pendingCount, setPendingCount] = useState(0);
   const [undoEntry, setUndoEntry] = useState(null);
@@ -124,13 +127,14 @@ export default function Popup() {
       targetGasUrl,
       targetSheetLang = DEFAULT_SHEET_LANG,
       langKey,
-      { force = false } = {}
+      { force = false, backend } = {}
     ) => {
       const effectiveLang = langKey || uiLangRef.current || 'vi';
       const copy = getPopupTranslations(effectiveLang);
+      const effectiveBackend = backend || syncBackend;
       const cleanUrl = normalizeGasUrl(targetGasUrl);
 
-      if (!cleanUrl) {
+      if (effectiveBackend !== 'd1' && !cleanUrl) {
         setDueWords([]);
         setWordsError('');
         setLastUpdatedAt(null);
@@ -157,7 +161,7 @@ export default function Popup() {
         setLoadingWords(false);
       }
     },
-    []
+    [syncBackend]
   );
 
   useEffect(() => {
@@ -175,6 +179,7 @@ export default function Popup() {
 
         const savedUiLang = stored.UI_LANG === 'en' ? 'en' : 'vi';
         const savedGas = normalizeGasUrl(stored.GAS_WEB_APP_URL);
+        const savedSyncBackend = stored.SYNC_BACKEND === 'd1' ? 'd1' : 'gas';
         const savedSheet =
           String(stored.NOTE_WORD_LANG || DEFAULT_SHEET_LANG).trim() ||
           DEFAULT_SHEET_LANG;
@@ -182,19 +187,30 @@ export default function Popup() {
           ? stored.DISABLED_DOMAINS.map(normalizeHostname).filter(Boolean)
           : [];
         const savedPausedUntil = Number(stored.PAUSED_UNTIL) || 0;
+        const savedHlEnabled = Boolean(stored.WEB_HIGHLIGHT_ENABLED);
+        const savedHlScope =
+          stored.WEB_HIGHLIGHT_SCOPE === 'all' ? 'all' : 'due_only';
 
         setUiLang(savedUiLang);
         setGasUrl(savedGas);
+        setSyncBackend(savedSyncBackend);
         setAuthSession(session);
         setSheetLang(savedSheet);
         setDisabledDomains(savedDisabled);
         setPausedUntil(savedPausedUntil);
+        setWebHighlightEnabled(savedHlEnabled);
+        setWebHighlightScope(savedHlScope);
         setCurrentHostname(hostname);
         setPendingCount(pending);
 
-        if (savedGas && (session?.sessionToken || session?.idToken)) {
+        const canSync =
+          (savedSyncBackend === 'd1' || Boolean(savedGas)) &&
+          Boolean(session?.sessionToken || session?.idToken || session?.profileToken);
+
+        if (canSync) {
           const email = String(session.email || '').trim().toLowerCase();
-          const expectedKey = `${savedGas}::${email}::${savedSheet}`;
+          const backendKey = savedSyncBackend === 'd1' ? 'd1' : savedGas;
+          const expectedKey = `${backendKey}::${email}::${savedSheet}`;
           const todayStr = getTodayDateString();
           const hasMatchingCache =
             cached && cached.key === expectedKey && cached.date === todayStr;
@@ -209,7 +225,10 @@ export default function Popup() {
             Date.now() - Number(cached.updatedAt || 0) < CACHE_TTL_MS;
 
           if (!isFresh) {
-            fetchDueWords(savedGas, savedSheet, savedUiLang, { force: false });
+            fetchDueWords(savedGas, savedSheet, savedUiLang, {
+              force: false,
+              backend: savedSyncBackend,
+            });
           }
 
           fetchAvailableLangs().then((langs) => {
@@ -268,6 +287,17 @@ export default function Popup() {
         if (changes.PAUSED_UNTIL) {
           setPausedUntil(Number(changes.PAUSED_UNTIL.newValue) || 0);
         }
+        if (changes.WEB_HIGHLIGHT_ENABLED) {
+          setWebHighlightEnabled(Boolean(changes.WEB_HIGHLIGHT_ENABLED.newValue));
+        }
+        if (changes.WEB_HIGHLIGHT_SCOPE) {
+          setWebHighlightScope(
+            changes.WEB_HIGHLIGHT_SCOPE.newValue === 'all' ? 'all' : 'due_only'
+          );
+        }
+        if (changes.SYNC_BACKEND) {
+          setSyncBackend(changes.SYNC_BACKEND.newValue === 'd1' ? 'd1' : 'gas');
+        }
       }
       if (areaName === 'local') {
         if (changes.CACHED_DUE_WORDS) {
@@ -320,6 +350,30 @@ export default function Popup() {
     setStatusMsg('');
   }, []);
 
+  const handleChangeSyncBackend = useCallback(
+    async (nextBackend) => {
+      const normalized = nextBackend === 'd1' ? 'd1' : 'gas';
+      setSyncBackend(normalized);
+      setGasInvalid(false);
+      setErrorMsg('');
+      setStatusMsg('');
+      await saveSyncSettings({ SYNC_BACKEND: normalized });
+      if (
+        authSession?.sessionToken ||
+        authSession?.idToken ||
+        authSession?.profileToken
+      ) {
+        await saveUserProfileCloud({
+          gasUrl: normalizeGasUrl(gasUrl),
+          defaultLang: sheetLang,
+          uiLang,
+          syncBackend: normalized,
+        });
+      }
+    },
+    [authSession, gasUrl, sheetLang, uiLang]
+  );
+
   const handleTogglePause = useCallback(async () => {
     const currentlyPaused = pausedUntil > Date.now();
     const nextPausedUntil = currentlyPaused ? 0 : Date.now() + PAUSE_DURATION_MS;
@@ -351,19 +405,34 @@ export default function Popup() {
     [disabledDomains]
   );
 
+  const handleChangeWebHighlightEnabled = useCallback(async (enabled) => {
+    const next = Boolean(enabled);
+    setWebHighlightEnabled(next);
+    await saveSyncSettings({ WEB_HIGHLIGHT_ENABLED: next });
+  }, []);
+
+  const handleChangeWebHighlightScope = useCallback(async (scope) => {
+    const next = scope === 'all' ? 'all' : 'due_only';
+    setWebHighlightScope(next);
+    await saveSyncSettings({ WEB_HIGHLIGHT_SCOPE: next });
+  }, []);
+
   const handleFlushPending = useCallback(async () => {
     setLoadingWords(true);
     try {
       await flushPendingSaves();
       const remaining = await loadPendingSavesCount();
       setPendingCount(remaining);
-      if (gasUrl) {
-        await fetchDueWords(gasUrl, sheetLang, uiLang, { force: true });
+      if (gasUrl || syncBackend === 'd1') {
+        await fetchDueWords(gasUrl, sheetLang, uiLang, {
+          force: true,
+          backend: syncBackend,
+        });
       }
     } finally {
       setLoadingWords(false);
     }
-  }, [fetchDueWords, gasUrl, sheetLang, uiLang]);
+  }, [fetchDueWords, gasUrl, sheetLang, syncBackend, uiLang]);
 
   const toggleWordReveal = useCallback((id) => {
     setRevealedIds((prev) => {
@@ -460,14 +529,19 @@ export default function Popup() {
       }
       setAuthSession(res.session || null);
       const nextGasUrl = normalizeGasUrl(res.gasUrl || '');
+      const nextBackend = res.syncBackend === 'd1' ? 'd1' : 'gas';
       setGasUrl(nextGasUrl);
+      setSyncBackend(nextBackend);
 
       // Reuse the dueSync result already fetched by background AUTH_SIGN_IN to avoid double GAS fetch
       if (res.dueSync?.ok) {
         setDueWords(Array.isArray(res.dueSync.words) ? res.dueSync.words : []);
         setLastUpdatedAt(res.dueSync.updatedAt || Date.now());
-      } else if (nextGasUrl) {
-        await fetchDueWords(nextGasUrl, sheetLang, uiLang, { force: true });
+      } else if (nextGasUrl || nextBackend === 'd1') {
+        await fetchDueWords(nextGasUrl, sheetLang, uiLang, {
+          force: true,
+          backend: nextBackend,
+        });
       }
     } catch (err) {
       const msg = err?.message || copy.signInFailed;
@@ -494,12 +568,13 @@ export default function Popup() {
     setStatusMsg('');
 
     const trimmedGas = normalizeGasUrl(gasUrl);
-    const validationMsg = getGasUrlValidationMessage(trimmedGas, t);
-
-    if (validationMsg) {
-      setGasInvalid(true);
-      setErrorMsg(validationMsg);
-      return;
+    if (syncBackend !== 'd1' || trimmedGas) {
+      const validationMsg = getGasUrlValidationMessage(trimmedGas, t);
+      if (validationMsg) {
+        setGasInvalid(true);
+        setErrorMsg(validationMsg);
+        return;
+      }
     }
     setGasInvalid(false);
 
@@ -508,19 +583,26 @@ export default function Popup() {
         GAS_WEB_APP_URL: trimmedGas,
         NOTE_WORD_LANG: sheetLang,
         UI_LANG: uiLang,
+        SYNC_BACKEND: syncBackend,
       });
       await saveUserProfileCloud({
         gasUrl: trimmedGas,
         defaultLang: sheetLang,
         uiLang,
+        syncBackend,
       });
       setGasUrl(trimmedGas);
       setStatusMsg(t.savedSuccess);
       let fetchOk = true;
-      if (authSession?.sessionToken || authSession?.idToken) {
-        // Coalesced by cacheKey with background storage.onChanged listener (no double GAS call)
+      if (
+        authSession?.sessionToken ||
+        authSession?.idToken ||
+        authSession?.profileToken
+      ) {
+        // Coalesced by cacheKey with background storage.onChanged listener (no double fetch)
         fetchOk = await fetchDueWords(trimmedGas, sheetLang, uiLang, {
           force: true,
+          backend: syncBackend,
         });
       }
       if (fetchOk) {
@@ -538,9 +620,9 @@ export default function Popup() {
     }
   };
 
-  const isConfigured = Boolean(gasUrl.trim());
+  const isConfigured = syncBackend === 'd1' || Boolean(gasUrl.trim());
   const isAuthenticated = Boolean(
-    authSession?.sessionToken || authSession?.idToken
+    authSession?.sessionToken || authSession?.idToken || authSession?.profileToken
   );
   const isReady = isAuthenticated && isConfigured;
   const activeViewKey = !isReady || view === 'words' ? 'words' : 'settings';
@@ -628,6 +710,7 @@ export default function Popup() {
               loaded={loaded}
               isConfigured={isConfigured}
               gasUrl={gasUrl}
+              syncBackend={syncBackend}
               authSession={authSession}
               gasInvalid={gasInvalid}
               uiLang={uiLang}
@@ -640,6 +723,8 @@ export default function Popup() {
               isCurrentSiteDisabled={isCurrentSiteDisabled}
               isPaused={isPaused}
               pausedMinutesLeft={pausedMinutesLeft}
+              webHighlightEnabled={webHighlightEnabled}
+              webHighlightScope={webHighlightScope}
               t={t}
               onBack={() => setView('words')}
               onGasUrlChange={(val) => {
@@ -647,11 +732,14 @@ export default function Popup() {
                 setStatusMsg('');
               }}
               onGasInvalidChange={setGasInvalid}
+              onChangeSyncBackend={handleChangeSyncBackend}
               onChangeUiLang={handleChangeUiLang}
               onChangeSheetLang={handleChangeSheetLang}
               onTogglePause={handleTogglePause}
               onToggleCurrentSite={handleToggleCurrentSite}
               onRemoveDisabledDomain={handleRemoveDisabledDomain}
+              onChangeWebHighlightEnabled={handleChangeWebHighlightEnabled}
+              onChangeWebHighlightScope={handleChangeWebHighlightScope}
               onSignOut={handleSignOut}
               onSubmit={handleSaveSettings}
             />

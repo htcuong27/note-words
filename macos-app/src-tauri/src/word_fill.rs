@@ -1,8 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rand::seq::SliceRandom;
 
 use crate::models::FillCheckResult;
+
+#[allow(dead_code)]
+pub const MIN_HIDDEN_HINT_CHARS: usize = 2;
 
 pub fn is_fillable_char(ch: char) -> bool {
     ch.is_alphanumeric()
@@ -13,6 +16,53 @@ pub fn get_fillable_indices(word: &str) -> Vec<usize> {
         .enumerate()
         .filter_map(|(idx, ch)| if is_fillable_char(ch) { Some(idx) } else { None })
         .collect()
+}
+
+/// Minimum number of fillable characters that must remain hidden when using hints.
+/// - Words with >= 4 fillable chars: always leave at least 2 hidden.
+/// - Words with 2-3 fillable chars: leave at least 1 hidden.
+/// - Words with 0-1 fillable chars: 0.
+#[allow(dead_code)]
+pub fn get_min_hidden_chars(total_fillable: usize) -> usize {
+    if total_fillable >= 4 {
+        MIN_HIDDEN_HINT_CHARS
+    } else if total_fillable >= 2 {
+        1
+    } else {
+        0
+    }
+}
+
+#[allow(dead_code)]
+pub fn get_remaining_hidden_count(word: &str, revealed_indices: &HashSet<usize>) -> usize {
+    get_fillable_indices(word)
+        .into_iter()
+        .filter(|idx| !revealed_indices.contains(idx))
+        .count()
+}
+
+#[allow(dead_code)]
+pub fn can_reveal_letter_hint(word: &str, revealed_indices: &HashSet<usize>) -> bool {
+    let fillable = get_fillable_indices(word);
+    let min_hidden = get_min_hidden_chars(fillable.len());
+    get_remaining_hidden_count(word, revealed_indices) > min_hidden
+}
+
+/// Picks the next blank index to reveal as a hint while respecting the Leave-2-Hidden rule.
+/// Prioritizes the leftmost unrevealed candidate index (first-letter anchor).
+#[allow(dead_code)]
+pub fn pick_next_hint_index(
+    word: &str,
+    candidate_blank_indices: &[usize],
+    revealed_indices: &HashSet<usize>,
+) -> Option<usize> {
+    if !can_reveal_letter_hint(word, revealed_indices) {
+        return None;
+    }
+    candidate_blank_indices
+        .iter()
+        .copied()
+        .find(|idx| !revealed_indices.contains(idx))
 }
 
 pub fn get_blank_count(total_fillable: usize, wrong_attempts: usize) -> usize {
@@ -134,5 +184,56 @@ mod tests {
         let res = check_fill_answer("resilient", &[0, 3], &inputs);
         assert!(res.is_correct);
         assert!(res.wrong_indices.is_empty());
+    }
+
+    #[test]
+    fn min_hidden_chars_matches_leave_two_rule() {
+        assert_eq!(get_min_hidden_chars(0), 0);
+        assert_eq!(get_min_hidden_chars(1), 0);
+        assert_eq!(get_min_hidden_chars(2), 1);
+        assert_eq!(get_min_hidden_chars(3), 1);
+        assert_eq!(get_min_hidden_chars(4), 2);
+        assert_eq!(get_min_hidden_chars(9), 2);
+    }
+
+    #[test]
+    fn hint_guard_stops_when_min_hidden_reached() {
+        // "fast" has 4 fillable chars -> max 2 revealed
+        let mut revealed = HashSet::new();
+        let candidates = vec![0, 1, 2, 3];
+        assert_eq!(get_remaining_hidden_count("fast", &revealed), 4);
+        assert!(can_reveal_letter_hint("fast", &revealed));
+        let first = pick_next_hint_index("fast", &candidates, &revealed);
+        assert_eq!(first, Some(0));
+        revealed.insert(0);
+
+        let second = pick_next_hint_index("fast", &candidates, &revealed);
+        assert_eq!(second, Some(1));
+        revealed.insert(1);
+
+        assert_eq!(get_remaining_hidden_count("fast", &revealed), 2);
+        assert!(!can_reveal_letter_hint("fast", &revealed));
+        assert_eq!(pick_next_hint_index("fast", &candidates, &revealed), None);
+
+        // "apt" has 3 fillable chars -> max 2 revealed (leave 1 hidden)
+        let mut apt_revealed = HashSet::new();
+        let apt_candidates = vec![0, 1, 2];
+        assert_eq!(pick_next_hint_index("apt", &apt_candidates, &apt_revealed), Some(0));
+        apt_revealed.insert(0);
+        assert_eq!(pick_next_hint_index("apt", &apt_candidates, &apt_revealed), Some(1));
+        apt_revealed.insert(1);
+        assert!(!can_reveal_letter_hint("apt", &apt_revealed));
+        assert_eq!(pick_next_hint_index("apt", &apt_candidates, &apt_revealed), None);
+    }
+
+    #[test]
+    fn hint_guard_ignores_spaces_and_hyphens() {
+        // "well-known" has 9 fillable chars (hyphen at index 4 ignored)
+        let fillable = get_fillable_indices("well-known");
+        assert_eq!(fillable.len(), 9);
+        let revealed: HashSet<usize> = fillable.iter().take(7).copied().collect();
+        assert_eq!(get_remaining_hidden_count("well-known", &revealed), 2);
+        assert!(!can_reveal_letter_hint("well-known", &revealed));
+        assert_eq!(pick_next_hint_index("well-known", &fillable, &revealed), None);
     }
 }

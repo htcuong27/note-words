@@ -1,4 +1,5 @@
 mod commands;
+mod d1_client;
 mod gas_client;
 mod keychain;
 mod logger;
@@ -10,6 +11,7 @@ mod services;
 mod sm2;
 mod speech;
 mod storage;
+mod synonyms;
 mod system;
 mod tray;
 mod word_fill;
@@ -269,6 +271,9 @@ pub fn run() {
             commands::delete_word,
             commands::review_word,
             commands::preview_intervals,
+            commands::get_leeches,
+            commands::get_storage_stats,
+            commands::get_word_synonyms_batch,
             commands::pick_blanks,
             commands::check_fill,
             commands::check_full_word,

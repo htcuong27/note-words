@@ -1,19 +1,41 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   CheckCircle2,
   ExternalLink,
-  Keyboard,
-  Plus,
   RotateCcw,
   Sparkles,
   Undo2,
   Volume2,
-  XCircle,
+  Zap,
 } from 'lucide-react';
 import PhoneticBadge from './PhoneticBadge';
+import WordFillPractice from './WordFillPractice';
+import ClozePassagePractice from './ClozePassagePractice';
+import MiniDrillModal from './MiniDrillModal';
 import { api } from '../utils/tauriApi';
 import { getT } from '../utils/i18n';
+import { RECALL_FIRST_STORAGE_KEY } from '../utils/wordFillHints';
+
+function readRecallFirst() {
+  try {
+    return localStorage.getItem(RECALL_FIRST_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeRecallFirst(enabled) {
+  try {
+    if (enabled) localStorage.setItem(RECALL_FIRST_STORAGE_KEY, '1');
+    else localStorage.removeItem(RECALL_FIRST_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+import { Plus } from 'lucide-react';
 
 function HighlightedContext({ context, word }) {
   const parts = useMemo(() => {
@@ -55,13 +77,22 @@ export default function ReviewView({
   lang,
   uiLang,
   spellingMode,
+  sm2Speed = 'standard',
   shortcutsDisabled = false,
   onChangeSpellingMode,
   onReviewed,
   onOpenQuickAdd,
+  clusterPracticeWords = null,
+  onClearClusterPractice,
 }) {
   const t = getT(uiLang).review;
   const [filterMode, setFilterMode] = useState('due'); // 'due' | 'all'
+  const [studyMode, setStudyMode] = useState('flashcard'); // 'flashcard' | 'passage'
+  const [miniDrillOpen, setMiniDrillOpen] = useState(false);
+  const [recallFirst, setRecallFirst] = useState(() => readRecallFirst());
+  const [passageWords, setPassageWords] = useState([]);
+  const [sessionWeakWords, setSessionWeakWords] = useState([]);
+  const [lastHintsUsed, setLastHintsUsed] = useState(0);
   const [queue, setQueue] = useState([]);
   const [completedCount, setCompletedCount] = useState(0);
   const [stage, setStage] = useState('front'); // 'front' | 'back' | 'practice' | 'rate'
@@ -69,18 +100,8 @@ export default function ReviewView({
   const [wrongAttemptsById, setWrongAttemptsById] = useState({});
   const [undoBanner, setUndoBanner] = useState(null); // { word, quality }
   const [requeuedNotice, setRequeuedNotice] = useState(false);
-
-  // Practice state
-  const [blankIndices, setBlankIndices] = useState([]);
-  const [fillInputs, setFillInputs] = useState({});
-  const [fullInput, setFullInput] = useState('');
   const [practiceStatus, setPracticeStatus] = useState('typing'); // 'typing' | 'wrong' | 'correct'
-  const [wrongBlankSet, setWrongBlankSet] = useState(new Set());
-  const blankInputRefs = useRef({});
-  const fullInputRef = useRef(null);
-  const focusTimerRef = useRef(null);
   const requeueTimerRef = useRef(null);
-  const submittingPracticeRef = useRef(false);
   const pendingReviewRef = useRef(null); // { card, quality, prevQueue, prevCompleted, timer }
 
   const flushPendingReview = useCallback(() => {
@@ -112,26 +133,34 @@ export default function ReviewView({
 
   useEffect(() => {
     return () => {
-      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
       if (requeueTimerRef.current) clearTimeout(requeueTimerRef.current);
       flushPendingReview();
     };
   }, [flushPendingReview]);
 
-  const sourceList = useMemo(
-    () => (filterMode === 'due' ? dueWords : allWords),
-    [filterMode, dueWords, allWords]
-  );
+  const sourceList = useMemo(() => {
+    if (clusterPracticeWords && clusterPracticeWords.length > 0) {
+      return clusterPracticeWords;
+    }
+    return filterMode === 'due' ? dueWords : allWords;
+  }, [clusterPracticeWords, filterMode, dueWords, allWords]);
 
   const previousList = useRef(null);
   useEffect(() => {
     const previous = previousList.current;
-    previousList.current = { filterMode, lang, sourceList };
-    if (!previous || previous.filterMode !== filterMode || previous.lang !== lang) {
+    previousList.current = { filterMode, lang, sourceList, clusterPracticeWords };
+    if (
+      !previous ||
+      previous.filterMode !== filterMode ||
+      previous.lang !== lang ||
+      previous.clusterPracticeWords !== clusterPracticeWords
+    ) {
       flushPendingReview();
       setQueue(sourceList);
       setCompletedCount(0);
-      setStage('front');
+      setSessionWeakWords([]);
+      setLastHintsUsed(0);
+      setStage(recallFirst && spellingMode !== 'off' ? 'practice' : 'front');
       setWrongAttemptsById({});
       return;
     }
@@ -144,15 +173,16 @@ export default function ReviewView({
       ...current.map((word) => latest.get(word.id)).filter(Boolean),
       ...added,
     ]);
-  }, [filterMode, lang, sourceList, flushPendingReview]);
+  }, [filterMode, lang, sourceList, clusterPracticeWords, flushPendingReview, recallFirst, spellingMode]);
 
   const currentCard = queue[0] || null;
   const totalInSession = completedCount + queue.length;
 
   useEffect(() => {
-    setStage('front');
+    setStage(recallFirst && spellingMode !== 'off' ? 'practice' : 'front');
     setPracticeStatus('typing');
-  }, [currentCard?.id]);
+    setLastHintsUsed(0);
+  }, [currentCard?.id, recallFirst, spellingMode]);
 
   // Fetch Rust SM-2 interval previews for current card
   useEffect(() => {
@@ -162,7 +192,7 @@ export default function ReviewView({
     }
     let cancelled = false;
     api
-      .previewIntervals(currentCard, uiLang)
+      .previewIntervals(currentCard, uiLang, sm2Speed)
       .then((res) => {
         if (!cancelled) setPreviews(res);
       })
@@ -170,108 +200,61 @@ export default function ReviewView({
     return () => {
       cancelled = true;
     };
-  }, [currentCard, uiLang]);
+  }, [currentCard, uiLang, sm2Speed]);
 
   const speakCurrent = useCallback(() => {
     if (!currentCard?.word) return;
     api.speakWord(currentCard.word, lang).catch(() => {});
   }, [currentCard, lang]);
 
-  const startPracticeStage = useCallback(async () => {
+  const startPracticeStage = useCallback(() => {
     if (!currentCard) return;
     if (spellingMode === 'off') {
       setStage('rate');
       return;
     }
-
     setPracticeStatus('typing');
-    setWrongBlankSet(new Set());
-    setFullInput('');
-    setFillInputs({});
+    setStage('practice');
+  }, [currentCard, spellingMode]);
 
-    if (spellingMode === 'fill') {
-      const attempts = wrongAttemptsById[currentCard.id] || 0;
-      const blanks = await api.pickBlanks(currentCard.word, attempts, null);
-      setBlankIndices(blanks);
-      setStage('practice');
-      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
-      focusTimerRef.current = setTimeout(() => {
-        const firstIdx = blanks[0];
-        if (firstIdx !== undefined) {
-          blankInputRefs.current[firstIdx]?.focus();
-        }
-      }, 30);
-    } else {
-      setBlankIndices([]);
-      setStage('practice');
-      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
-      focusTimerRef.current = setTimeout(() => fullInputRef.current?.focus(), 30);
-    }
-  }, [currentCard, spellingMode, wrongAttemptsById]);
+  const toggleRecallFirst = useCallback(() => {
+    setRecallFirst((prev) => {
+      const next = !prev;
+      writeRecallFirst(next);
+      return next;
+    });
+  }, []);
 
-  // Keep practice stage coherent if the user switches spellingMode mid-practice (F9)
-  const prevSpellingModeRef = useRef(spellingMode);
-  useEffect(() => {
-    if (prevSpellingModeRef.current === spellingMode) return;
-    prevSpellingModeRef.current = spellingMode;
-    if (stage === 'practice' && currentCard) {
-      if (spellingMode === 'off') {
-        setStage('rate');
-      } else {
-        startPracticeStage();
-      }
-    }
-  }, [spellingMode, stage, currentCard, startPracticeStage]);
+  const openPassageMode = useCallback(
+    (customWords = null) => {
+      const pool = customWords && customWords.length > 0 ? customWords : queue.length > 0 ? queue : sourceList;
+      setPassageWords(pool.slice(0, 5));
+      setStudyMode('passage');
+    },
+    [queue, sourceList]
+  );
 
-  const handleSubmitPractice = useCallback(async () => {
-    if (!currentCard || practiceStatus !== 'typing' || submittingPracticeRef.current) return;
-    submittingPracticeRef.current = true;
-    try {
-      if (spellingMode === 'full') {
-        const ok = await api.checkFullWord(currentCard.word, fullInput);
-        if (ok) {
-          setPracticeStatus('correct');
-          speakCurrent();
-          setStage('rate');
-        } else {
-          setPracticeStatus('wrong');
-          setWrongAttemptsById((prev) => ({
-            ...prev,
-            [currentCard.id]: (prev[currentCard.id] || 0) + 1,
-          }));
-        }
-        return;
-      }
-
-      // Fill mode
-      const res = await api.checkFill(currentCard.word, blankIndices, fillInputs);
-      if (res.isCorrect) {
-        setPracticeStatus('correct');
-        speakCurrent();
-        setStage('rate');
-      } else {
-        setWrongBlankSet(new Set(res.wrongIndices));
-        setPracticeStatus('wrong');
-        setWrongAttemptsById((prev) => ({
-          ...prev,
-          [currentCard.id]: (prev[currentCard.id] || 0) + 1,
-        }));
-      }
-    } finally {
-      submittingPracticeRef.current = false;
-    }
-  }, [currentCard, practiceStatus, spellingMode, fullInput, blankIndices, fillInputs, speakCurrent]);
+  const handlePracticeSuccess = useCallback(({ hintsUsed = 0 } = {}) => {
+    setLastHintsUsed(hintsUsed);
+    setPracticeStatus('correct');
+    setStage('rate');
+  }, []);
 
   const handleContinueAfterWrong = useCallback(() => {
     if (!currentCard) return;
+    setWrongAttemptsById((prev) => ({
+      ...prev,
+      [currentCard.id]: (prev[currentCard.id] || 0) + 1,
+    }));
     setQueue((prev) => {
       if (prev.length <= 1) return prev;
       const [first, ...rest] = prev;
-      return [...rest, first];
+      const insertAt = Math.min(3, rest.length);
+      return [...rest.slice(0, insertAt), first, ...rest.slice(insertAt)];
     });
-    setStage('front');
+    setStage(recallFirst && spellingMode !== 'off' ? 'practice' : 'front');
     setPracticeStatus('typing');
-  }, [currentCard]);
+  }, [currentCard, recallFirst, spellingMode]);
 
   const handleRate = useCallback(
     (quality) => {
@@ -283,12 +266,19 @@ export default function ReviewView({
       const prevQueue = queue;
       const prevCompleted = completedCount;
 
-      // Optimistic queue update
+      if (quality <= 3) {
+        setSessionWeakWords((prev) =>
+          prev.some((w) => w.id === ratedCard.id) ? prev : [...prev, ratedCard]
+        );
+      }
+
+      // Optimistic queue update — re-queue Again after 3-4 cards for intra-session re-consolidation
       if (quality === 1) {
         setQueue((prev) => {
           if (prev.length <= 1) return prev;
           const [first, ...rest] = prev;
-          return [...rest, first];
+          const insertAt = Math.min(3, rest.length);
+          return [...rest.slice(0, insertAt), first, ...rest.slice(insertAt)];
         });
         setRequeuedNotice(true);
         if (requeueTimerRef.current) clearTimeout(requeueTimerRef.current);
@@ -298,8 +288,9 @@ export default function ReviewView({
         setCompletedCount((c) => c + 1);
         setRequeuedNotice(false);
       }
-      setStage('front');
+      setStage(recallFirst && spellingMode !== 'off' ? 'practice' : 'front');
       setPracticeStatus('typing');
+      setLastHintsUsed(0);
       setUndoBanner({ word: ratedCard.word, quality });
 
       const timer = setTimeout(() => {
@@ -316,12 +307,12 @@ export default function ReviewView({
         timer,
       };
     },
-    [currentCard, queue, completedCount, flushPendingReview]
+    [currentCard, queue, completedCount, flushPendingReview, recallFirst, spellingMode]
   );
 
   // Keyboard shortcuts
   useEffect(() => {
-    if (shortcutsDisabled) return;
+    if (shortcutsDisabled || miniDrillOpen || studyMode === 'passage') return;
     const onKeyDown = (e) => {
       if (e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'z' && pendingReviewRef.current) {
         const tag = e.target?.tagName?.toLowerCase();
@@ -342,13 +333,7 @@ export default function ReviewView({
         return;
       }
 
-      if (inInput) {
-        if (e.key === 'Enter' && stage === 'practice' && practiceStatus === 'typing') {
-          e.preventDefault();
-          handleSubmitPractice();
-        }
-        return;
-      }
+      if (inInput) return;
 
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
@@ -374,8 +359,6 @@ export default function ReviewView({
           setStage(spellingMode === 'off' ? 'rate' : 'back');
         } else if (stage === 'back') {
           startPracticeStage();
-        } else if (stage === 'practice' && practiceStatus === 'wrong') {
-          handleContinueAfterWrong();
         }
         return;
       }
@@ -392,40 +375,16 @@ export default function ReviewView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     shortcutsDisabled,
+    miniDrillOpen,
+    studyMode,
     currentCard,
     stage,
     spellingMode,
-    practiceStatus,
     speakCurrent,
     startPracticeStage,
-    handleSubmitPractice,
-    handleContinueAfterWrong,
     handleRate,
     handleUndoRating,
   ]);
-
-  const handleBlankInputChange = (idx, value) => {
-    const ch = Array.from(value).slice(-1)[0] || '';
-    const next = { ...fillInputs, [idx]: ch };
-    setFillInputs(next);
-    if (ch) {
-      const pos = blankIndices.indexOf(idx);
-      if (pos >= 0 && pos < blankIndices.length - 1) {
-        const nextIdx = blankIndices[pos + 1];
-        blankInputRefs.current[nextIdx]?.focus();
-      }
-    }
-  };
-
-  const handleBlankKeyDown = (idx, e) => {
-    if (e.key === 'Backspace' && !fillInputs[idx]) {
-      const pos = blankIndices.indexOf(idx);
-      if (pos > 0) {
-        const prevIdx = blankIndices[pos - 1];
-        blankInputRefs.current[prevIdx]?.focus();
-      }
-    }
-  };
 
   const ratingButtons = [
     {
@@ -465,35 +424,84 @@ export default function ReviewView({
     <div className="mx-auto flex max-w-3xl flex-col gap-5">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 text-xs font-semibold shadow-2xs">
-          <button
-            type="button"
-            aria-pressed={filterMode === 'due'}
-            onClick={() => setFilterMode('due')}
-            className={`cursor-pointer rounded-lg px-3 py-1.5 transition-colors ${
-              filterMode === 'due'
-                ? 'bg-blue-700 text-white'
-                : 'text-stone-600 hover:text-stone-900'
-            }`}
-          >
-            {t.dueTab} ({dueWords.length})
-          </button>
-          <button
-            type="button"
-            aria-pressed={filterMode === 'all'}
-            onClick={() => setFilterMode('all')}
-            className={`cursor-pointer rounded-lg px-3 py-1.5 transition-colors ${
-              filterMode === 'all'
-                ? 'bg-blue-700 text-white'
-                : 'text-stone-600 hover:text-stone-900'
-            }`}
-          >
-            {t.allTab} ({allWords.length})
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 text-xs font-semibold shadow-2xs">
+            <button
+              type="button"
+              aria-pressed={filterMode === 'due' && !clusterPracticeWords}
+              onClick={() => {
+                onClearClusterPractice?.();
+                setFilterMode('due');
+                setStudyMode('flashcard');
+              }}
+              className={`cursor-pointer rounded-lg px-3 py-1.5 transition-colors ${
+                filterMode === 'due' && !clusterPracticeWords
+                  ? 'bg-blue-700 text-white'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              {t.dueTab} ({dueWords.length})
+            </button>
+            <button
+              type="button"
+              aria-pressed={filterMode === 'all' && !clusterPracticeWords}
+              onClick={() => {
+                onClearClusterPractice?.();
+                setFilterMode('all');
+                setStudyMode('flashcard');
+              }}
+              className={`cursor-pointer rounded-lg px-3 py-1.5 transition-colors ${
+                filterMode === 'all' && !clusterPracticeWords
+                  ? 'bg-blue-700 text-white'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              {t.allTab} ({allWords.length})
+            </button>
+          </div>
+
+          <div className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 text-xs font-semibold shadow-2xs">
+            <button
+              type="button"
+              aria-pressed={studyMode === 'flashcard'}
+              onClick={() => setStudyMode('flashcard')}
+              className={`cursor-pointer rounded-lg px-2.5 py-1.5 transition-colors ${
+                studyMode === 'flashcard'
+                  ? 'bg-stone-900 text-white'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              {t.flashcardModeBtn}
+            </button>
+            <button
+              type="button"
+              aria-pressed={studyMode === 'passage'}
+              onClick={() => openPassageMode()}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 transition-colors ${
+                studyMode === 'passage'
+                  ? 'bg-stone-900 text-white'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t.passageModeBtn}</span>
+            </button>
+          </div>
+
+          {allWords.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setMiniDrillOpen(true)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 shadow-2xs transition-colors hover:border-blue-300 hover:bg-blue-100"
+            >
+              <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t.quickDrillBtn}</span>
+            </button>
+          )}
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
-          {undoBanner && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {undoBanner && studyMode === 'flashcard' && (
             <button
               type="button"
               onClick={handleUndoRating}
@@ -506,6 +514,21 @@ export default function ReviewView({
               <kbd className="rounded bg-stone-100 px-1 py-0.5 font-mono text-[10px] text-stone-600">
                 ⌘Z
               </kbd>
+            </button>
+          )}
+          {spellingMode !== 'off' && studyMode === 'flashcard' && (
+            <button
+              type="button"
+              aria-pressed={recallFirst}
+              onClick={toggleRecallFirst}
+              title={t.recallFirstTip}
+              className={`cursor-pointer rounded-lg border px-2.5 py-1.5 font-semibold transition-colors ${
+                recallFirst
+                  ? 'border-blue-300 bg-blue-50 text-blue-800'
+                  : 'border-stone-200 bg-white text-stone-600 hover:bg-stone-50'
+              }`}
+            >
+              {t.recallFirstLabel}
             </button>
           )}
           <span className="font-medium text-stone-500">{t.spellingLabel}</span>
@@ -573,8 +596,23 @@ export default function ReviewView({
         </div>
       )}
 
-      {/* Empty / Completed States */}
-      {!currentCard ? (
+      {/* Cloze Passage Mode */}
+      {studyMode === 'passage' ? (
+        <ClozePassagePractice
+          words={passageWords}
+          lang={lang}
+          uiLang={uiLang}
+          onBack={() => setStudyMode('flashcard')}
+          onPickAnotherSet={() => {
+            const shuffled = [...sourceList].sort(() => Math.random() - 0.5);
+            setPassageWords(shuffled.slice(0, 5));
+          }}
+          onSaved={() => {
+            onReviewed?.();
+            setStudyMode('flashcard');
+          }}
+        />
+      ) : !currentCard ? (
         <div className="flex min-h-[340px] flex-col items-center justify-center rounded-2xl border border-stone-200 bg-white p-8 text-center shadow-xs">
           <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">
             <CheckCircle2 className="h-6 w-6" />
@@ -587,6 +625,32 @@ export default function ReviewView({
               <p className="mt-2 max-w-md text-sm text-stone-600">
                 {t.sessionDoneDesc(completedCount)}
               </p>
+
+              {/* Session Wrap-up CTA for weak words */}
+              {sessionWeakWords.length >= 2 && (
+                <div className="mt-5 w-full max-w-md rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-left">
+                  <div className="flex items-start gap-2.5">
+                    <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-amber-800" aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-amber-950">
+                        {t.wrapUpTitle(sessionWeakWords.length)}
+                      </p>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-amber-900/85">
+                        {t.wrapUpDesc}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => openPassageMode(sessionWeakWords)}
+                        className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-950"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t.wrapUpBtn}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="mt-6 flex items-center gap-3">
                 {sourceList.length > 0 && (
                   <button
@@ -594,7 +658,8 @@ export default function ReviewView({
                     onClick={() => {
                       setQueue(sourceList);
                       setCompletedCount(0);
-                      setStage('front');
+                      setSessionWeakWords([]);
+                      setStage(recallFirst && spellingMode !== 'off' ? 'practice' : 'front');
                     }}
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
                   >
@@ -657,152 +722,19 @@ export default function ReviewView({
           )}
         </div>
       ) : stage === 'practice' ? (
-        /* Stage 3: Spelling Practice */
-        <div className="rounded-2xl border border-stone-200 bg-white p-7 shadow-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-800">
-              <Keyboard className="h-3.5 w-3.5" />
-              <span>
-                {spellingMode === 'fill' ? t.spellingFill : t.spellingFull}
-              </span>
-            </span>
-            <button
-              type="button"
-              onClick={speakCurrent}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
-            >
-              <Volume2 className="h-3.5 w-3.5" />
-              <span>{t.pronounce} (⌥P)</span>
-            </button>
-          </div>
-
-          <p className="nw-selectable mt-5 text-center text-lg font-semibold text-stone-900">
-            {currentCard.meaning || '—'}
-          </p>
-
-          {currentCard.context && (
-            <p className="mt-2 text-center text-xs text-stone-500">
-              {currentCard.context.replace(
-                new RegExp(currentCard.word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'),
-                '_____'
-              )}
-            </p>
-          )}
-
-          {spellingMode === 'fill' ? (
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-1.5">
-              {Array.from(currentCard.word).map((ch, idx) => {
-                const isBlank = blankIndices.includes(idx);
-                if (!isBlank) {
-                  return (
-                    <span
-                      key={idx}
-                      className={`inline-flex h-11 min-w-5 items-center justify-center font-mono text-2xl font-bold ${
-                        ch === ' ' ? 'w-4' : 'text-stone-900'
-                      }`}
-                    >
-                      {ch}
-                    </span>
-                  );
-                }
-                const blankPos = blankIndices.indexOf(idx);
-                const isWrong = practiceStatus === 'wrong' && wrongBlankSet.has(idx);
-                return (
-                  <input
-                    key={idx}
-                    ref={(el) => {
-                      blankInputRefs.current[idx] = el;
-                    }}
-                    type="text"
-                    maxLength={2}
-                    autoComplete="off"
-                    autoCorrect="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                    disabled={practiceStatus !== 'typing'}
-                    value={fillInputs[idx] || ''}
-                    aria-label={t.blankCharAria(blankPos + 1, blankIndices.length)}
-                    aria-invalid={isWrong ? 'true' : 'false'}
-                    onChange={(e) => handleBlankInputChange(idx, e.target.value)}
-                    onKeyDown={(e) => handleBlankKeyDown(idx, e)}
-                    className={`nw-selectable h-11 w-10 rounded-xl border-2 text-center font-mono text-xl font-bold transition-colors focus:outline-none ${
-                      isWrong
-                        ? 'border-rose-500 bg-rose-50 text-rose-800'
-                        : 'border-blue-300 bg-blue-50/40 text-stone-900 focus:border-blue-700 focus:bg-white'
-                    }`}
-                  />
-                );
-              })}
-            </div>
-          ) : (
-            <div className="mx-auto mt-6 max-w-md">
-              <input
-                ref={fullInputRef}
-                type="text"
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                disabled={practiceStatus !== 'typing'}
-                value={fullInput}
-                aria-label={t.fullInputAria}
-                onChange={(e) => setFullInput(e.target.value)}
-                placeholder={t.typeFullPlaceholder}
-                className="nw-selectable w-full rounded-xl border-2 border-blue-300 bg-white px-4 py-3 text-center font-mono text-lg font-semibold text-stone-900 focus:border-blue-700 focus:outline-none"
-              />
-            </div>
-          )}
-
-          {practiceStatus === 'wrong' ? (
-            <div
-              role="status"
-              aria-live="polite"
-              className="mt-6 rounded-xl border border-rose-200 bg-rose-50/80 p-4 text-center"
-            >
-              <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-rose-800">
-                <XCircle className="h-4 w-4" />
-                <span>{t.wrongMsg}</span>
-              </div>
-              <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-                <span className="nw-headword text-2xl font-bold text-stone-900">
-                  {currentCard.word}
-                </span>
-                <PhoneticBadge
-                  word={currentCard.word}
-                  phonetic={currentCard.phonetic}
-                  lang={lang}
-                  uiLang={uiLang}
-                />
-              </div>
-              <button
-                type="button"
-                onClick={handleContinueAfterWrong}
-                className="mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-stone-900 px-4 py-2 text-xs font-semibold text-white hover:bg-stone-800"
-              >
-                <span>{t.continueNext}</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ) : (
-            <div className="mt-7 flex items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => setStage('rate')}
-                className="cursor-pointer rounded-xl border border-stone-200 bg-white px-4 py-2 text-xs font-semibold text-stone-600 hover:bg-stone-50"
-              >
-                {t.skipPractice}
-              </button>
-              <button
-                type="button"
-                onClick={handleSubmitPractice}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-800"
-              >
-                <span>{t.checkAnswer}</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
+        /* Stage 3: Spelling Practice (Leave-2-Hidden + Tier 2 hints) */
+        <WordFillPractice
+          card={currentCard}
+          lang={lang}
+          uiLang={uiLang}
+          spellingMode={spellingMode}
+          wrongAttempts={wrongAttemptsById[currentCard.id] || 0}
+          recallFirst={recallFirst}
+          onSuccess={handlePracticeSuccess}
+          onWrongRequeue={handleContinueAfterWrong}
+          onSkipToRate={() => setStage('rate')}
+          onRevealCard={() => setStage('back')}
+        />
       ) : (
         /* Stage 1 / 2 / 4: 3D Flashcard */
         <div className="space-y-5">
@@ -976,18 +908,24 @@ export default function ReviewView({
                   aria-live="polite"
                   className="text-center text-xs font-semibold text-emerald-700"
                 >
-                  {t.correctMsg}
+                  {lastHintsUsed > 0 ? t.suggestedRatingHint : t.correctMsg}
                 </p>
               )}
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                 {ratingButtons.map((btn) => {
                   const copy = t.ratings[btn.key];
+                  const isSuggested =
+                    practiceStatus === 'correct' &&
+                    ((lastHintsUsed > 0 && btn.key === 'hard') ||
+                      (lastHintsUsed === 0 && btn.key === 'good'));
                   return (
                     <button
                       key={btn.key}
                       type="button"
                       onClick={() => handleRate(btn.quality)}
-                      className={`flex cursor-pointer flex-col items-center rounded-xl border px-3 py-3 transition-all motion-safe:active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${btn.cls}`}
+                      className={`flex cursor-pointer flex-col items-center rounded-xl border px-3 py-3 transition-all motion-safe:active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${btn.cls} ${
+                        isSuggested ? 'ring-2 ring-blue-700/40' : ''
+                      }`}
                     >
                       <div className="flex items-center gap-1.5">
                         <kbd className="nw-rating-kbd rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] font-bold">
@@ -1014,6 +952,17 @@ export default function ReviewView({
       <p className="text-center text-[11px] font-medium text-stone-500">
         {t.shortcutsHint}
       </p>
+
+      {miniDrillOpen && (
+        <MiniDrillModal
+          dueWords={dueWords}
+          allWords={allWords}
+          lang={lang}
+          uiLang={uiLang}
+          onClose={() => setMiniDrillOpen(false)}
+          onSaved={() => onReviewed?.()}
+        />
+      )}
     </div>
   );
 }

@@ -6,6 +6,7 @@ import {
   Loader2,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Undo2,
 } from 'lucide-react';
 
@@ -168,6 +169,8 @@ export function ReviewErrorState({ error, t, onRetry }) {
 export function ReviewDoneState({
   totalInitial,
   dueOnly,
+  weakCount = 0,
+  onStartWrapUp,
   t,
   onReviewAll,
   onCheckAgain,
@@ -208,29 +211,57 @@ export function ReviewDoneState({
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.28, delay: 0.2, ease: [0.22, 1, 0.36, 1] }}
-        className="mt-5 flex flex-wrap justify-center gap-2.5"
+        className="mt-5 flex flex-col items-center gap-3"
       >
-        {dueOnly && (
+        {weakCount >= 2 && onStartWrapUp && (
+          <div className="w-full max-w-md rounded-2xl border border-amber-200 bg-amber-50/75 p-4 text-left">
+            <div className="flex items-start gap-2.5">
+              <Sparkles
+                className="mt-0.5 h-5 w-5 shrink-0 text-amber-700"
+                aria-hidden="true"
+              />
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-stone-900">
+                  {t.wrapUpTitle(weakCount)}
+                </p>
+                <p className="text-xs leading-relaxed text-stone-600">
+                  {t.wrapUpDesc}
+                </p>
+                <button
+                  type="button"
+                  onClick={onStartWrapUp}
+                  className="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-amber-700"
+                >
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t.wrapUpBtn}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        <div className="flex flex-wrap justify-center gap-2.5">
+          {dueOnly && (
+            <m.button
+              type="button"
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.98 }}
+              onClick={onReviewAll}
+              className="inline-flex cursor-pointer items-center rounded-xl bg-blue-700 px-4 py-2 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            >
+              {t.reviewAllCta}
+            </m.button>
+          )}
           <m.button
             type="button"
             whileHover={{ y: -1 }}
             whileTap={{ scale: 0.98 }}
-            onClick={onReviewAll}
-            className="inline-flex cursor-pointer items-center rounded-xl bg-blue-700 px-4 py-2 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            onClick={onCheckAgain}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
-            {t.reviewAllCta}
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
+            {t.checkAgain}
           </m.button>
-        )}
-        <m.button
-          type="button"
-          whileHover={{ y: -1 }}
-          whileTap={{ scale: 0.98 }}
-          onClick={onCheckAgain}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
-        >
-          <RefreshCw className="h-4 w-4" aria-hidden="true" />
-          {t.checkAgain}
-        </m.button>
+        </div>
       </m.div>
     </div>
   );

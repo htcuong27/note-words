@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import {
   ExternalLink,
+  GitCompareArrows,
   Headphones,
   Palette,
   Pencil,
@@ -8,6 +9,7 @@ import {
   Sparkles,
   Volume2,
 } from 'lucide-react';
+import CollocationChips from './CollocationChips';
 import ColoredContext from './ColoredContext';
 import PartOfSpeechBadge from './PartOfSpeechBadge';
 import PhoneticBadge from './PhoneticBadge';
@@ -78,6 +80,7 @@ export default function Flashcard({
   uiLang = 'vi',
   studyMode = STUDY_MODES.STANDARD,
   onQuickEdit,
+  onCompareNuance,
 }) {
   const [speakingKind, setSpeakingKind] = useState(''); // '' | 'word' | 'slow' | 'context'
   const [showStructure, setShowStructure] = useState(() =>
@@ -554,6 +557,31 @@ export default function Flashcard({
                     <span>{t.speakContextBtn}</span>
                   </button>
                 )}
+              </div>
+            )}
+
+            <CollocationChips
+              word={card.word}
+              partOfSpeech={card.partOfSpeech}
+              lang={lang}
+              uiLang={uiLang}
+              className="mt-4"
+            />
+
+            {onCompareNuance && (
+              <div className="mt-3 flex justify-center">
+                <button
+                  type="button"
+                  tabIndex={!isFlipped ? -1 : 0}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCompareNuance(card);
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3 py-1 text-xs font-semibold text-blue-700 hover:border-blue-200 hover:bg-blue-50"
+                >
+                  <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{getTranslations(uiLang).review.compareNuanceBtn}</span>
+                </button>
               </div>
             )}
           </div>

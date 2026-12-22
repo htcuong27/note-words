@@ -18,6 +18,7 @@ import PhoneticBadge, {
   getCachedPhoneticIpa,
   primePhoneticCache,
 } from './PhoneticBadge';
+import SynonymClustersView from './SynonymClustersView';
 import { api } from '../utils/tauriApi';
 import { getT } from '../utils/i18n';
 
@@ -42,6 +43,7 @@ const WordRow = memo(function WordRow({
   lang,
   uiLang,
   t,
+  isLeech = false,
   isConfirmingDelete,
   onSpeak,
   onStartEdit,
@@ -71,6 +73,11 @@ const WordRow = memo(function WordRow({
               {w.partOfSpeech && (
                 <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-semibold text-stone-600">
                   {w.partOfSpeech}
+                </span>
+              )}
+              {isLeech && (
+                <span className="rounded-full bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 ring-1 ring-rose-200">
+                  {t.leechFilter}
                 </span>
               )}
             </div>
@@ -163,19 +170,49 @@ export default function VocabularyView({
   onRefresh,
   onMutated,
   onOpenQuickAdd,
+  onQuickAddWord,
+  onPracticeCluster,
   onToast,
 }) {
   const t = getT(uiLang).list;
   const ieT = getT(uiLang).importExport;
   const toasts = getT(uiLang).toasts;
 
+  const [viewMode, setViewMode] = useState('table'); // 'table' | 'synonyms'
+  const [leechIds, setLeechIds] = useState(() => new Set());
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [filterMode, setFilterMode] = useState('all'); // 'all' | 'due'
+  const [filterMode, setFilterMode] = useState('all'); // 'all' | 'due' | 'leech'
   const [results, setResults] = useState([]);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
-  const source = filterMode === 'due' ? dueWords : allWords;
-  const words = debouncedSearch.trim() ? results : source;
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getLeeches(lang)
+      .then((list) => {
+        if (!cancelled) {
+          setLeechIds(new Set((list || []).map((l) => l.wordId)));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [lang, allWords]);
+
+  const source = useMemo(() => {
+    if (filterMode === 'due') return dueWords;
+    if (filterMode === 'leech') return allWords.filter((w) => leechIds.has(w.id));
+    return allWords;
+  }, [filterMode, dueWords, allWords, leechIds]);
+  const words = useMemo(() => {
+    if (!debouncedSearch.trim()) return source;
+    if (filterMode === 'leech') {
+      return results.filter((w) => leechIds.has(w.id));
+    }
+    return results;
+  }, [debouncedSearch, source, filterMode, results, leechIds]);
   const visibleWords = useMemo(() => words.slice(0, visibleLimit), [words, visibleLimit]);
   const todayStr = useMemo(() => getTodayDateString(), [allWords, dueWords]);
   const [loading, setLoading] = useState(false);
@@ -399,6 +436,47 @@ export default function VocabularyView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
+      {/* View Switcher: List | Synonym Clusters */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 text-xs font-semibold shadow-2xs">
+          <button
+            type="button"
+            aria-pressed={viewMode === 'table'}
+            onClick={() => setViewMode('table')}
+            className={`cursor-pointer rounded-lg px-3 py-1.5 transition-colors ${
+              viewMode === 'table'
+                ? 'bg-blue-700 text-white'
+                : 'text-stone-600 hover:text-stone-900'
+            }`}
+          >
+            {t.viewList} ({totalCount})
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === 'synonyms'}
+            onClick={() => setViewMode('synonyms')}
+            className={`cursor-pointer rounded-lg px-3 py-1.5 transition-colors ${
+              viewMode === 'synonyms'
+                ? 'bg-blue-700 text-white'
+                : 'text-stone-600 hover:text-stone-900'
+            }`}
+          >
+            {t.viewSynonyms}
+          </button>
+        </div>
+      </div>
+
+      {viewMode === 'synonyms' ? (
+        <SynonymClustersView
+          words={allWords}
+          lang={lang}
+          uiLang={uiLang}
+          onQuickAddWord={onQuickAddWord}
+          onPracticeCluster={onPracticeCluster}
+          onToast={onToast}
+        />
+      ) : (
+      <>
       {/* Search + Filter Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative min-w-[260px] flex-1">
@@ -452,6 +530,18 @@ export default function VocabularyView({
               }`}
             >
               {t.dueFilter}
+            </button>
+            <button
+              type="button"
+              aria-pressed={filterMode === 'leech'}
+              onClick={() => setFilterMode('leech')}
+              className={`cursor-pointer rounded-lg px-3 py-1.5 transition-colors ${
+                filterMode === 'leech'
+                  ? 'bg-rose-700 text-white'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              {t.leechBadge(leechIds.size)}
             </button>
           </div>
 
@@ -752,6 +842,7 @@ export default function VocabularyView({
                       lang={lang}
                       uiLang={uiLang}
                       t={t}
+                      isLeech={leechIds.has(w.id)}
                       isConfirmingDelete={confirmDeleteId === w.id}
                       onSpeak={handleSpeak}
                       onStartEdit={startEdit}
@@ -778,6 +869,8 @@ export default function VocabularyView({
           )}
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }

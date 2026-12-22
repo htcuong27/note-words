@@ -9,7 +9,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::keychain::{self, SecretTokens};
 use crate::models::{
-    AppConfig, AuthSession, ForecastDay, HeatmapDay, ReviewAnalytics, StorageStats, Word,
+    AppConfig, AuthSession, ForecastDay, HeatmapDay, LeechWord, ReviewAnalytics, StorageStats,
+    Word, WordSynonymsEntry,
 };
 use crate::sm2::get_today_date_string;
 
@@ -110,6 +111,13 @@ impl LocalStore {
                 word_key TEXT PRIMARY KEY,
                 ipa TEXT NOT NULL,
                 expires_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS word_synonyms (
+                word TEXT PRIMARY KEY,
+                synonyms_json TEXT NOT NULL DEFAULT '[]',
+                related_json TEXT NOT NULL DEFAULT '[]',
+                fetched_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS pending_ops (
@@ -926,6 +934,113 @@ impl LocalStore {
         Ok(())
     }
 
+    pub fn get_word_synonyms(&self, word: &str) -> Result<Option<WordSynonymsEntry>, String> {
+        let key = word.trim().to_lowercase();
+        if key.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().map_err(|_| "DB mutex poisoned".to_string())?;
+        let row: Option<(String, String, i64)> = conn
+            .query_row(
+                "SELECT synonyms_json, related_json, fetched_at
+                 FROM word_synonyms WHERE word = ?1",
+                params![key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("SQLite get_word_synonyms failed: {e}"))?;
+
+        Ok(row.map(|(syn_json, rel_json, fetched_at)| WordSynonymsEntry {
+            word: key,
+            synonyms: serde_json::from_str(&syn_json).unwrap_or_default(),
+            related: serde_json::from_str(&rel_json).unwrap_or_default(),
+            fetched_at,
+        }))
+    }
+
+    pub fn upsert_word_synonyms(&self, entry: &WordSynonymsEntry) -> Result<(), String> {
+        let key = entry.word.trim().to_lowercase();
+        if key.is_empty() {
+            return Ok(());
+        }
+        let syn_json = serde_json::to_string(&entry.synonyms).unwrap_or_else(|_| "[]".to_string());
+        let rel_json = serde_json::to_string(&entry.related).unwrap_or_else(|_| "[]".to_string());
+        let conn = self.conn.lock().map_err(|_| "DB mutex poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO word_synonyms (word, synonyms_json, related_json, fetched_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(word) DO UPDATE SET
+                synonyms_json = excluded.synonyms_json,
+                related_json = excluded.related_json,
+                fetched_at = excluded.fetched_at",
+            params![key, syn_json, rel_json, entry.fetched_at],
+        )
+        .map_err(|e| format!("SQLite upsert_word_synonyms failed: {e}"))?;
+        Ok(())
+    }
+
+    pub fn get_leeches(&self, lang: &str) -> Result<Vec<LeechWord>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB mutex poisoned".to_string())?;
+        Self::query_leeches(&conn, lang)
+    }
+
+    fn query_leeches(conn: &Connection, lang: &str) -> Result<Vec<LeechWord>, String> {
+        let cutoff_14d = (Local::now().date_naive() - Duration::days(13))
+            .format("%Y-%m-%d")
+            .to_string();
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT
+                    word_id,
+                    COUNT(*) AS total_reviews,
+                    COALESCE(SUM(CASE WHEN quality < 3 THEN 1 ELSE 0 END), 0) AS total_lapses,
+                    COALESCE(SUM(CASE WHEN quality < 3 AND SUBSTR(reviewed_at, 1, 10) >= ?2 THEN 1 ELSE 0 END), 0) AS recent_lapses_14d
+                 FROM review_logs
+                 WHERE lang = ?1
+                 GROUP BY word_id
+                 ORDER BY recent_lapses_14d DESC, total_lapses DESC",
+            )
+            .map_err(|e| format!("SQLite query_leeches prepare failed: {e}"))?;
+
+        let rows = stmt
+            .query_map(params![lang, cutoff_14d], |r| {
+                let word_id: String = r.get(0)?;
+                let total_reviews: i64 = r.get(1)?;
+                let total_lapses: i64 = r.get(2)?;
+                let recent_lapses_14d: i64 = r.get(3)?;
+                Ok((word_id, total_reviews, total_lapses, recent_lapses_14d))
+            })
+            .map_err(|e| format!("SQLite query_leeches failed: {e}"))?;
+
+        let mut leeches = Vec::new();
+        for item in rows.flatten() {
+            let (word_id, total_reviews_i, total_lapses_i, recent_lapses_i) = item;
+            let total_reviews = total_reviews_i.max(0) as usize;
+            let total_lapses = total_lapses_i.max(0) as usize;
+            let recent_lapses_14d = recent_lapses_i.max(0) as usize;
+            if total_reviews == 0 {
+                continue;
+            }
+            let lapse_rate = total_lapses as f64 / total_reviews as f64;
+            if recent_lapses_14d >= 3 || (total_reviews >= 4 && lapse_rate >= 0.45) {
+                let retention_rate = (((total_reviews - total_lapses) as f64
+                    / total_reviews as f64)
+                    * 1000.0)
+                    .round()
+                    / 10.0;
+                leeches.push(LeechWord {
+                    word_id,
+                    total_reviews,
+                    total_lapses,
+                    recent_lapses_14d,
+                    retention_rate,
+                });
+            }
+        }
+        Ok(leeches)
+    }
+
     pub fn enqueue_pending_op(
         &self,
         op_type: &str,
@@ -1073,6 +1188,7 @@ impl LocalStore {
         let pending_ops: i64 = conn
             .query_row("SELECT COUNT(*) FROM pending_ops", [], |r| r.get(0))
             .unwrap_or(0);
+        let leeches = Self::query_leeches(&conn, lang).unwrap_or_default();
 
         let is_cloud_connected = !config.gas_url.trim().is_empty() && session.is_some();
 
@@ -1083,6 +1199,7 @@ impl LocalStore {
             pending_ops: pending_ops.max(0) as usize,
             db_path: self.db_path_string(),
             is_cloud_connected,
+            leeches,
         })
     }
 
@@ -1438,6 +1555,37 @@ mod tests {
 
         store.clear_auth_session().unwrap();
         assert!(store.get_auth_session().unwrap().is_none());
+
+        // Test leech detection (3 recent lapses in 14d OR >=4 reviews with >=45% lapse rate)
+        store.log_review("leech-recent", "English", 1).unwrap();
+        store.log_review("leech-recent", "English", 1).unwrap();
+        store.log_review("leech-recent", "English", 1).unwrap();
+        store.log_review("leech-rate", "English", 1).unwrap();
+        store.log_review("leech-rate", "English", 1).unwrap();
+        store.log_review("leech-rate", "English", 4).unwrap();
+        store.log_review("leech-rate", "English", 4).unwrap();
+        store.log_review("healthy-word", "English", 4).unwrap();
+        store.log_review("healthy-word", "English", 5).unwrap();
+        let leeches = store.get_leeches("English").unwrap();
+        let leech_ids: HashSet<&str> = leeches.iter().map(|l| l.word_id.as_str()).collect();
+        assert!(leech_ids.contains("leech-recent"));
+        assert!(leech_ids.contains("leech-rate"));
+        assert!(!leech_ids.contains("healthy-word"));
+        let stats_with_leeches = store.get_stats("English").unwrap();
+        assert_eq!(stats_with_leeches.leeches.len(), 2);
+
+        // Test word_synonyms cache get/upsert
+        let syn_entry = WordSynonymsEntry {
+            word: "rapid".into(),
+            synonyms: vec!["swift".into(), "fast".into()],
+            related: vec!["quick".into(), "brisk".into()],
+            fetched_at: 1_700_000_000,
+        };
+        store.upsert_word_synonyms(&syn_entry).unwrap();
+        let loaded_syn = store.get_word_synonyms("RAPID").unwrap().unwrap();
+        assert_eq!(loaded_syn.synonyms, vec!["swift", "fast"]);
+        assert_eq!(loaded_syn.related, vec!["quick", "brisk"]);
+        assert_eq!(loaded_syn.fetched_at, 1_700_000_000);
 
         let _ = std::fs::remove_file(tmp);
     }

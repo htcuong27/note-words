@@ -15,8 +15,14 @@ export const api = {
   deleteWord: (id, lang) => invoke('delete_word', { id, lang: lang || null }),
   reviewWord: (id, quality, lang) =>
     invoke('review_word', { input: { id, quality, lang: lang || null } }),
-  previewIntervals: (word, uiLang) =>
-    invoke('preview_intervals', { word, uiLang }),
+  previewIntervals: (word, uiLang, speed = null) =>
+    invoke('preview_intervals', { word, uiLang, speed }),
+  getLeeches: (lang = null) =>
+    invoke('get_leeches', { lang: lang || null }),
+  getStorageStats: (lang = null) =>
+    invoke('get_storage_stats', { lang: lang || null }),
+  getWordSynonymsBatch: (words) =>
+    invoke('get_word_synonyms_batch', { words }),
   pickBlanks: (word, wrongAttempts = 0, prevBlanks = null) =>
     invoke('pick_blanks', { word, wrongAttempts, prevBlanks }),
   checkFill: (word, blankIndices, userInputs) =>

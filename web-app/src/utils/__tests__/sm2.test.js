@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   RATING,
+  SM2_MODES,
   calculateSM2,
   formatDateYYYYMMDD,
   formatIntervalLabel,
@@ -65,5 +66,26 @@ describe('sm2', () => {
     const previews = previewNextIntervals({ repetition: 0, interval: 0, easeFactor: 2.5 }, 'en', fixedNow);
     expect(previews[RATING.GOOD]).toBe('2 days');
     expect(previews[RATING.EASY]).toBe('4 days');
+  });
+
+  it('schedules gentler early intervals in GENTLE mode vs STANDARD mode', () => {
+    const rep0 = { repetition: 0, interval: 0, easeFactor: 2.5 };
+    expect(calculateSM2(rep0, RATING.HARD, fixedNow, SM2_MODES.GENTLE).interval).toBe(1);
+    expect(calculateSM2(rep0, RATING.GOOD, fixedNow, SM2_MODES.GENTLE).interval).toBe(1);
+    expect(calculateSM2(rep0, RATING.EASY, fixedNow, SM2_MODES.GENTLE).interval).toBe(3);
+
+    const rep1 = { repetition: 1, interval: 1, easeFactor: 2.5 };
+    expect(calculateSM2(rep1, RATING.HARD, fixedNow, SM2_MODES.GENTLE).interval).toBe(2);
+    expect(calculateSM2(rep1, RATING.GOOD, fixedNow, SM2_MODES.GENTLE).interval).toBe(3);
+    expect(calculateSM2(rep1, RATING.EASY, fixedNow, SM2_MODES.GENTLE).interval).toBe(6);
+
+    const rep2 = { repetition: 2, interval: 3, easeFactor: 2.5 };
+    expect(calculateSM2(rep2, RATING.HARD, fixedNow, SM2_MODES.GENTLE).interval).toBe(4);
+    expect(calculateSM2(rep2, RATING.GOOD, fixedNow, SM2_MODES.GENTLE).interval).toBe(6);
+    expect(calculateSM2(rep2, RATING.EASY, fixedNow, SM2_MODES.GENTLE).interval).toBe(10);
+
+    const gentlePreviews = previewNextIntervals(rep0, 'en', fixedNow, SM2_MODES.GENTLE);
+    expect(gentlePreviews[RATING.GOOD]).toBe('1 day');
+    expect(gentlePreviews[RATING.EASY]).toBe('3 days');
   });
 });

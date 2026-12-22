@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   BookOpen,
   Calendar,
@@ -259,9 +260,21 @@ export default function StatsPage({
       forecast,
       heatmap,
       posBreakdown,
+      leeches: Array.isArray(serverStats.leeches) ? serverStats.leeches : [],
       isServerSynced: true,
     };
   }, [localStats, serverStats]);
+
+  const leechItems = useMemo(() => {
+    const byId = new Map(words.map((w) => [w.id, w]));
+    return (merged.leeches || [])
+      .slice(0, 10)
+      .map((entry) => ({
+        ...entry,
+        wordObj: byId.get(entry.wordId) || null,
+      }))
+      .filter((entry) => entry.wordObj);
+  }, [merged.leeches, words]);
 
   const handleGoalChange = (raw) => {
     const val = Math.max(5, Math.min(500, Number(raw) || DEFAULT_DAILY_GOAL));
@@ -573,6 +586,64 @@ export default function StatsPage({
                 />
               ))}
             </div>
+          </section>
+
+          {/* Leech Radar */}
+          <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-rose-600" aria-hidden="true" />
+                  <h2 className="text-sm font-bold text-stone-900">{t.leechTitle}</h2>
+                </div>
+                <p className="mt-0.5 text-xs text-stone-600">{t.leechSubtitle}</p>
+              </div>
+              {leechItems.length > 0 && (
+                <a
+                  href="#/review?filter=leech"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-rose-700"
+                >
+                  {t.leechRescueBtn}
+                </a>
+              )}
+            </div>
+
+            {leechItems.length === 0 ? (
+              <p className="mt-4 text-xs text-stone-600">{t.leechEmpty}</p>
+            ) : (
+              <ul className="mt-4 divide-y divide-stone-100">
+                {leechItems.map((entry) => (
+                  <li
+                    key={entry.wordId}
+                    className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <span className="nw-headword text-sm font-bold text-stone-900">
+                        {entry.wordObj.word}
+                      </span>
+                      {entry.wordObj.meaning && (
+                        <span className="ml-2 text-xs text-stone-600">
+                          {entry.wordObj.meaning}
+                        </span>
+                      )}
+                    </div>
+                    <div className="nw-tabular flex flex-wrap items-center gap-2 text-xs">
+                      <span className="rounded-full bg-rose-50 px-2 py-0.5 font-semibold text-rose-700">
+                        {t.leechRetention(Math.round(Number(entry.retentionRate) || 0))}
+                      </span>
+                      <span className="text-stone-600">
+                        {t.leechLapses(entry.totalLapses, entry.totalReviews)}
+                      </span>
+                      {entry.recentLapses14d > 0 && (
+                        <span className="rounded-full bg-amber-50 px-2 py-0.5 font-semibold text-amber-800">
+                          {t.leechRecentLapses(entry.recentLapses14d)}
+                        </span>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
         </>
       )}

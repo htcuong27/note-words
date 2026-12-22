@@ -10,6 +10,8 @@ import {
   AlertCircle,
   ArrowUpDown,
   CheckCircle2,
+  GitCompareArrows,
+  List,
   Loader2,
   Palette,
   Plus,
@@ -20,6 +22,9 @@ import {
 } from 'lucide-react';
 import AddWordModal from '../components/AddWordModal';
 import ImportExportModal from '../components/ImportExportModal';
+import NuanceComparisonModal from '../components/NuanceComparisonModal';
+import NuanceQuizPractice from '../components/NuanceQuizPractice';
+import SynonymClustersView from '../components/SynonymClustersView';
 import WordTable from '../components/WordTable';
 import {
   addWord,
@@ -28,6 +33,7 @@ import {
   cleanWordText,
   deleteWord,
   editWord,
+  getStats,
   getWords,
   getWordsCacheMeta,
   normalizeWordKey,
@@ -51,7 +57,11 @@ export default function VocabularyListPage({
 }) {
   const [words, setWords] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterMode, setFilterMode] = useState('all'); // 'all' | 'due' | 'overdue' | 'new' | 'learning' | 'mastered'
+  const [filterMode, setFilterMode] = useState('all'); // 'all' | 'due' | 'overdue' | 'new' | 'learning' | 'mastered' | 'leech'
+  const [viewMode, setViewMode] = useState('table'); // 'table' | 'synonyms'
+  const [leechWordIds, setLeechWordIds] = useState(() => new Set());
+  const [nuanceWords, setNuanceWords] = useState(null);
+  const [quizState, setQuizState] = useState(null); // null | { words, aiQuestions }
   const [posFilter, setPosFilter] = useState('all'); // 'all' | 'n' | 'v' | 'adj' | 'adv' | 'other'
   const [sortBy, setSortBy] = useState('newest'); // 'newest' | 'dueSoon' | 'az'
   const [loading, setLoading] = useState(false);
@@ -118,6 +128,27 @@ export default function VocabularyListPage({
     loadAllWords();
   }, [loadAllWords]);
 
+  // Fetch leech IDs quietly from server stats
+  useEffect(() => {
+    if (!apiUrl) {
+      setLeechWordIds(new Set());
+      return;
+    }
+    let cancelled = false;
+    getStats({ lang: currentLang, days: 90 })
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res?.leeches) ? res.leeches : [];
+        setLeechWordIds(new Set(list.map((entry) => entry.wordId).filter(Boolean)));
+      })
+      .catch(() => {
+        if (!cancelled) setLeechWordIds(new Set());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiUrl, currentLang]);
+
   // Sync live updates when user rates a word in the Chrome Extension popup
   useEffect(() => {
     if (!apiUrl) return;
@@ -136,8 +167,10 @@ export default function VocabularyListPage({
     let newWords = 0;
     let learning = 0;
     let mastered = 0;
+    let leech = 0;
     for (const w of words) {
       if (isWordDue(w)) due += 1;
+      if (leechWordIds.has(w.id)) leech += 1;
       const nextDate = String(w.nextReviewDate || '').slice(0, 10);
       if (nextDate && nextDate < today) overdue += 1;
       const rep = Number(w.repetition) || 0;
@@ -146,8 +179,8 @@ export default function VocabularyListPage({
       else if (interval >= 21) mastered += 1;
       else learning += 1;
     }
-    return { due, overdue, newWords, learning, mastered };
-  }, [words]);
+    return { due, overdue, newWords, learning, mastered, leech };
+  }, [words, leechWordIds]);
   const dueCount = filterCounts.due;
 
   const isEnglishSheet = useMemo(() => {
@@ -188,6 +221,9 @@ export default function VocabularyListPage({
         const rep = Number(item.repetition) || 0;
         const interval = Number(item.interval) || 0;
         if (rep === 0 || interval < 21) return false;
+      }
+      if (filterMode === 'leech' && !leechWordIds.has(item.id)) {
+        return false;
       }
 
       if (posFilter !== 'all') {
@@ -232,7 +268,7 @@ export default function VocabularyListPage({
       if (ca === cb) return 0;
       return cb.localeCompare(ca);
     });
-  }, [words, deferredSearchQuery, filterMode, posFilter, sortBy]);
+  }, [words, deferredSearchQuery, filterMode, posFilter, sortBy, leechWordIds]);
 
   const handleBackfillPos = useCallback(async () => {
     if (!apiUrl || !isEnglishSheet || backfillState?.running) return;
@@ -559,6 +595,40 @@ export default function VocabularyListPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {apiUrl && isEnglishSheet && (
+            <div
+              role="group"
+              className="inline-flex rounded-xl border border-stone-200 bg-white p-0.5 shadow-2xs"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                aria-pressed={viewMode === 'table'}
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  viewMode === 'table'
+                    ? 'bg-blue-700 text-white'
+                    : 'text-stone-700 hover:text-stone-900'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.viewTable}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('synonyms')}
+                aria-pressed={viewMode === 'synonyms'}
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  viewMode === 'synonyms'
+                    ? 'bg-blue-700 text-white'
+                    : 'text-stone-700 hover:text-stone-900'
+                }`}
+              >
+                <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.viewSynonyms}</span>
+              </button>
+            </div>
+          )}
+
           {apiUrl && (
             <>
               <button
@@ -761,6 +831,9 @@ export default function VocabularyListPage({
               { value: 'new', label: t.filterNew(filterCounts.newWords) },
               { value: 'learning', label: t.filterLearning(filterCounts.learning) },
               { value: 'mastered', label: t.filterMastered(filterCounts.mastered) },
+              ...(filterCounts.leech > 0 || filterMode === 'leech'
+                ? [{ value: 'leech', label: t.filterLeech(filterCounts.leech) }]
+                : []),
             ].map((opt) => {
               const active = filterMode === opt.value;
               return (
@@ -849,6 +922,28 @@ export default function VocabularyListPage({
             {t.retry}
           </button>
         </div>
+      ) : viewMode === 'synonyms' && isEnglishSheet ? (
+        <SynonymClustersView
+          words={words}
+          lang={currentLang}
+          uiLang={uiLang}
+          onQuickAddWord={handleAddWord}
+          onOpenNuance={(clusterWords) => setNuanceWords(clusterWords)}
+          onOpenQuiz={(clusterWords) =>
+            setQuizState({ words: clusterWords, aiQuestions: [] })
+          }
+          onPracticeCluster={(clusterWords) => {
+            try {
+              sessionStorage.setItem(
+                'NOTE_WORD_CLUSTER_FILTER',
+                JSON.stringify(clusterWords.map((w) => w.id).filter(Boolean))
+              );
+            } catch {
+              // ignore storage error
+            }
+            window.location.hash = '#/review?filter=cluster';
+          }}
+        />
       ) : (
         <WordTable
           words={filteredWords}
@@ -857,7 +952,29 @@ export default function VocabularyListPage({
           lang={currentLang}
           uiLang={uiLang}
           showStructure={isEnglishSheet && showStructure}
+          leechWordIds={leechWordIds}
           resetScrollKey={`${filterMode}:${posFilter}:${sortBy}:${deferredSearchQuery}:${currentLang}`}
+        />
+      )}
+
+      <NuanceComparisonModal
+        open={Boolean(nuanceWords)}
+        words={nuanceWords || []}
+        lang={currentLang}
+        uiLang={uiLang}
+        onClose={() => setNuanceWords(null)}
+        onStartQuiz={(qWords, aiQuestions) => {
+          setNuanceWords(null);
+          setQuizState({ words: qWords, aiQuestions });
+        }}
+      />
+
+      {quizState && (
+        <NuanceQuizPractice
+          words={quizState.words}
+          aiQuestions={quizState.aiQuestions}
+          uiLang={uiLang}
+          onClose={() => setQuizState(null)}
         />
       )}
 

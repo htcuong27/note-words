@@ -1,4 +1,4 @@
-import { Headphones, Keyboard, RefreshCw } from 'lucide-react';
+import { EyeOff, Headphones, Keyboard, RefreshCw, Zap } from 'lucide-react';
 import { formatCacheAge } from '../../utils/i18n';
 import { SPELLING_MODES, STUDY_MODES } from '../../utils/wordFill';
 
@@ -9,12 +9,16 @@ export default function ReviewToolbar({
   dueOnly,
   studyMode = STUDY_MODES.STANDARD,
   spellingMode = SPELLING_MODES.FILL,
+  recallFirst = false,
   lastSyncedAt,
   loading,
   apiUrl,
+  canQuickDrill = false,
+  onOpenQuickDrill,
   onChangeDueOnly,
   onChangeStudyMode,
   onChangeSpellingMode,
+  onChangeRecallFirst,
   onReload,
 }) {
   return (
@@ -88,6 +92,11 @@ export default function ReviewToolbar({
                 label: t.studyModeListening,
                 title: t.studyModeListeningTitle,
               },
+              {
+                value: STUDY_MODES.PASSAGE,
+                label: t.studyModePassage,
+                title: t.studyModePassageTitle,
+              },
             ].map((opt) => {
               const active = studyMode === opt.value;
               return (
@@ -160,6 +169,36 @@ export default function ReviewToolbar({
               );
             })}
           </div>
+        )}
+
+        {onChangeRecallFirst && spellingMode !== SPELLING_MODES.OFF && (
+          <button
+            type="button"
+            onClick={() => onChangeRecallFirst(!recallFirst)}
+            aria-pressed={recallFirst}
+            title={t.recallFirstTitle}
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+              recallFirst
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50 hover:text-stone-900'
+            }`}
+          >
+            <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.recallFirstLabel}</span>
+          </button>
+        )}
+
+        {onOpenQuickDrill && (
+          <button
+            type="button"
+            onClick={onOpenQuickDrill}
+            disabled={!canQuickDrill || loading}
+            title={t.quickDrillTitle}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-950 shadow-2xs transition-colors hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-amber-700 disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200 dark:hover:bg-amber-900/50"
+          >
+            <Zap className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            <span>{t.quickDrillBtn}</span>
+          </button>
         )}
 
         <button

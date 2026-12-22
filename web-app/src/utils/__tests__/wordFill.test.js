@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MIN_HIDDEN_HINT_CHARS,
+  STUDY_MODES,
+  canRevealLetterHint,
   checkFillAnswer,
   checkFullWordAnswer,
   getBlankCount,
   getFillableIndices,
+  getMinHiddenChars,
+  getRemainingHiddenCount,
+  pickNextHintIndex,
   pickRandomBlankIndices,
 } from '../wordFill';
 
@@ -54,5 +60,39 @@ describe('wordFill', () => {
       expected: "don't",
     });
     expect(checkFullWordAnswer("it‘s oneʼs turn", "it's one's turn").isCorrect).toBe(true);
+  });
+
+  it('exposes STUDY_MODES.PASSAGE', () => {
+    expect(STUDY_MODES.PASSAGE).toBe('passage');
+  });
+
+  it('enforces the Leave-2-Hidden hint rule across word lengths', () => {
+    expect(MIN_HIDDEN_HINT_CHARS).toBe(2);
+    expect(getMinHiddenChars(9)).toBe(2); // resilient
+    expect(getMinHiddenChars(4)).toBe(2); // fast
+    expect(getMinHiddenChars(3)).toBe(1); // apt
+    expect(getMinHiddenChars(2)).toBe(1); // go
+    expect(getMinHiddenChars(1)).toBe(0); // a
+
+    // "fast" (4 fillable chars) -> must keep 2 hidden
+    expect(getRemainingHiddenCount('fast', new Set([0]))).toBe(3);
+    expect(canRevealLetterHint('fast', new Set([0]))).toBe(true);
+    expect(canRevealLetterHint('fast', new Set([0, 1]))).toBe(false);
+    expect(pickNextHintIndex('fast', [0, 1, 2, 3], new Set([0, 1]))).toBe(-1);
+
+    // "apt" (3 fillable chars) -> must keep 1 hidden
+    expect(canRevealLetterHint('apt', new Set([0]))).toBe(true);
+    expect(canRevealLetterHint('apt', new Set([0, 1]))).toBe(false);
+    expect(pickNextHintIndex('apt', [0, 1, 2], new Set([0, 1]))).toBe(-1);
+
+    // "give up" (6 fillable chars, space at 4) -> anchors index 0 then index 5
+    expect(pickNextHintIndex('give up', [0, 1, 2, 3, 5, 6], new Set())).toBe(0);
+    expect(pickNextHintIndex('give up', [0, 1, 2, 3, 5, 6], new Set([0]))).toBe(5);
+    expect(pickNextHintIndex('give up', [0, 1, 2, 3, 5, 6], new Set([0, 5]))).toBe(1);
+    expect(canRevealLetterHint('give up', new Set([0, 1, 2, 5]))).toBe(false);
+
+    // "well-known" (9 fillable chars, hyphen at 4) -> anchors index 0 then index 5
+    expect(pickNextHintIndex('well-known', [0, 1, 2, 3, 5, 6, 7, 8, 9], new Set())).toBe(0);
+    expect(pickNextHintIndex('well-known', [0, 1, 2, 3, 5, 6, 7, 8, 9], new Set([0]))).toBe(5);
   });
 });

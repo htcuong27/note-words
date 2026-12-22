@@ -688,7 +688,7 @@ export default function SettingsView({
                 value={uiLang}
                 disabled={prefSaving}
                 onChange={(e) => handleAutoSavePreference({ uiLang: e.target.value })}
-                className={`${inputClass} disabled:opacity-60`}
+                className="nw-select"
               >
                 <option value="vi">Tiếng Việt</option>
                 <option value="en">English</option>
@@ -707,12 +707,52 @@ export default function SettingsView({
                 value={config.spellingMode || 'fill'}
                 disabled={prefSaving}
                 onChange={(e) => handleAutoSavePreference({ spellingMode: e.target.value })}
-                className={`${inputClass} disabled:opacity-60`}
+                className="nw-select"
               >
                 <option value="off">{reviewT.spellingOff}</option>
                 <option value="fill">{reviewT.spellingFill}</option>
                 <option value="full">{reviewT.spellingFull}</option>
               </select>
+            </div>
+
+            <div className="min-w-0 sm:col-span-2">
+              <label
+                htmlFor="settings-sm2-speed"
+                className="mb-1 block text-xs font-semibold text-stone-700"
+              >
+                {t.sm2SpeedLabel}
+              </label>
+              <select
+                id="settings-sm2-speed"
+                value={config.sm2Speed || 'standard'}
+                disabled={prefSaving}
+                onChange={(e) => handleAutoSavePreference({ sm2Speed: e.target.value })}
+                className="nw-select"
+              >
+                <option value="standard">{t.sm2Standard}</option>
+                <option value="gentle">{t.sm2Gentle}</option>
+              </select>
+              <p className="mt-1 text-[11px] text-stone-500">{t.sm2SpeedHint}</p>
+            </div>
+
+            <div className="min-w-0 sm:col-span-2">
+              <label
+                htmlFor="settings-sync-backend"
+                className="mb-1 block text-xs font-semibold text-stone-700"
+              >
+                {t.syncBackendLabel}
+              </label>
+              <select
+                id="settings-sync-backend"
+                value={config.syncBackend || 'gas'}
+                disabled={prefSaving}
+                onChange={(e) => handleAutoSavePreference({ syncBackend: e.target.value })}
+                className="nw-select"
+              >
+                <option value="gas">{t.syncBackendGas}</option>
+                <option value="d1">{t.syncBackendD1}</option>
+              </select>
+              <p className="mt-1 text-[11px] text-stone-500">{t.syncBackendHint}</p>
             </div>
           </div>
 
@@ -721,6 +761,81 @@ export default function SettingsView({
             onDismiss={() => setPrefError('')}
             dismissAria={t.dismissErrorAria}
           />
+        </section>
+
+        {/* 1b. Optional AI Study Assistant (BYOK Gemini Key) */}
+        <section className="rounded-2xl border border-stone-200 bg-white p-5">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-blue-700" aria-hidden="true" />
+            <h2 className="text-sm font-bold text-stone-900">{t.aiSectionTitle}</h2>
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-stone-600">{t.aiSectionDesc}</p>
+
+          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="min-w-0">
+              <label
+                htmlFor="settings-ai-mode"
+                className="mb-1 block text-xs font-semibold text-stone-700"
+              >
+                {t.aiModeLabel}
+              </label>
+              <select
+                id="settings-ai-mode"
+                value={config.aiMode || 'auto'}
+                disabled={prefSaving}
+                onChange={(e) => handleAutoSavePreference({ aiMode: e.target.value })}
+                className="nw-select"
+              >
+                <option value="auto">{t.aiModeAuto}</option>
+                <option value="byok">{t.aiModeByok}</option>
+                <option value="off">{t.aiModeOff}</option>
+              </select>
+            </div>
+
+            <div className="min-w-0">
+              <label
+                htmlFor="settings-ai-cefr"
+                className="mb-1 block text-xs font-semibold text-stone-700"
+              >
+                {t.cefrLabel}
+              </label>
+              <select
+                id="settings-ai-cefr"
+                value={config.aiCefrLevel || 'B2'}
+                disabled={prefSaving}
+                onChange={(e) => handleAutoSavePreference({ aiCefrLevel: e.target.value })}
+                className="nw-select"
+              >
+                <option value="B1">B1 — Intermediate</option>
+                <option value="B2">B2 — Upper Intermediate</option>
+                <option value="C1">C1 — Advanced</option>
+              </select>
+            </div>
+
+            <div className="min-w-0 sm:col-span-2">
+              <label
+                htmlFor="settings-gemini-key"
+                className="mb-1 block text-xs font-semibold text-stone-700"
+              >
+                {t.geminiKeyLabel}
+              </label>
+              <input
+                id="settings-gemini-key"
+                type="password"
+                autoComplete="off"
+                defaultValue={config.geminiApiKey || ''}
+                onBlur={(e) => {
+                  const nextKey = e.target.value.trim();
+                  if (nextKey !== (config.geminiApiKey || '')) {
+                    handleAutoSavePreference({ geminiApiKey: nextKey });
+                  }
+                }}
+                placeholder={t.geminiKeyPlaceholder}
+                className={inputClass}
+              />
+              <p className="mt-1 text-[11px] text-stone-500">{t.localKeyNote}</p>
+            </div>
+          </div>
         </section>
 
         {/* 2. Unified Google Sheets Sync & Account */}

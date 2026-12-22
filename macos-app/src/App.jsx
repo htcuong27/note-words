@@ -60,6 +60,7 @@ export default function App() {
   const lastFocusReloadRef = useRef(0);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddInitial, setQuickAddInitial] = useState(null);
+  const [clusterPracticeWords, setClusterPracticeWords] = useState(null);
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState(null);
 
@@ -71,6 +72,7 @@ export default function App() {
   const uiLang = appState?.config?.uiLang === 'en' ? 'en' : 'vi';
   const lang = appState?.config?.lang || 'English';
   const spellingMode = appState?.config?.spellingMode || 'fill';
+  const sm2Speed = appState?.config?.sm2Speed || 'standard';
   const authSession = appState?.authSession || null;
   const isCloudConnected = Boolean(appState?.stats?.isCloudConnected);
   const googleClientId = (
@@ -402,10 +404,13 @@ export default function App() {
                   lang={lang}
                   uiLang={uiLang}
                   spellingMode={spellingMode}
+                  sm2Speed={sm2Speed}
                   shortcutsDisabled={quickAddOpen}
                   onChangeSpellingMode={handleChangeSpellingMode}
                   onReviewed={reloadLocalData}
                   onOpenQuickAdd={() => setQuickAddOpen(true)}
+                  clusterPracticeWords={clusterPracticeWords}
+                  onClearClusterPractice={() => setClusterPracticeWords(null)}
                 />
               )}
 
@@ -421,6 +426,11 @@ export default function App() {
                   onRefresh={() => handleSyncNow(!isCloudConnected)}
                   onMutated={reloadLocalData}
                   onOpenQuickAdd={() => setQuickAddOpen(true)}
+                  onQuickAddWord={handleQuickAddSubmit}
+                  onPracticeCluster={(clusterWords) => {
+                    setClusterPracticeWords(clusterWords);
+                    setActiveTab('review');
+                  }}
                   onToast={showToast}
                 />
               )}

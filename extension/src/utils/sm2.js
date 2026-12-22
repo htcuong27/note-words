@@ -15,6 +15,17 @@ export const RATING = {
   EASY: 5,
 };
 
+export const SM2_MODES = {
+  STANDARD: 'standard',
+  GENTLE: 'gentle',
+};
+
+export const SM2_MODE_STORAGE_KEY = 'NOTE_WORD_SM2_MODE';
+
+export function normalizeSm2Mode(mode) {
+  return mode === SM2_MODES.GENTLE ? SM2_MODES.GENTLE : SM2_MODES.STANDARD;
+}
+
 export const REVIEW_OPTIONS = [
   {
     shortcut: '1',
@@ -91,17 +102,45 @@ function computeNextEaseFactor(easeFactor, q) {
   return Math.round(next * 100) / 100;
 }
 
-function computePassingInterval(repetition, previousInterval, nextEaseFactor, q) {
-  if (repetition === 0) {
-    if (q >= RATING.EASY) return 4;
-    if (q >= RATING.GOOD) return 2;
-    return 1;
-  }
+function computePassingInterval(
+  repetition,
+  previousInterval,
+  nextEaseFactor,
+  q,
+  mode = SM2_MODES.STANDARD
+) {
+  const effectiveMode = normalizeSm2Mode(mode);
 
-  if (repetition === 1 && previousInterval <= 2) {
-    if (q >= RATING.EASY) return 8;
-    if (q >= RATING.GOOD) return 6;
-    return 4;
+  if (effectiveMode === SM2_MODES.GENTLE) {
+    if (repetition === 0) {
+      if (q >= RATING.EASY) return 3;
+      if (q >= RATING.GOOD) return 1;
+      return 1;
+    }
+
+    if (repetition === 1 && previousInterval <= 3) {
+      if (q >= RATING.EASY) return 6;
+      if (q >= RATING.GOOD) return 3;
+      return 2;
+    }
+
+    if (repetition === 2 && previousInterval <= 6) {
+      if (q >= RATING.EASY) return 10;
+      if (q >= RATING.GOOD) return 6;
+      return 4;
+    }
+  } else {
+    if (repetition === 0) {
+      if (q >= RATING.EASY) return 4;
+      if (q >= RATING.GOOD) return 2;
+      return 1;
+    }
+
+    if (repetition === 1 && previousInterval <= 2) {
+      if (q >= RATING.EASY) return 8;
+      if (q >= RATING.GOOD) return 6;
+      return 4;
+    }
   }
 
   const safeInterval = Math.max(1, previousInterval);
@@ -123,7 +162,12 @@ function computePassingInterval(repetition, previousInterval, nextEaseFactor, q)
   );
 }
 
-export function calculateSM2(card, quality, now = new Date()) {
+export function calculateSM2(
+  card,
+  quality,
+  now = new Date(),
+  mode = SM2_MODES.STANDARD
+) {
   const q = normalizeQuality(quality);
   let repetition = Math.max(0, Math.floor(Number(card?.repetition) || 0));
   const previousInterval = Math.max(0, Math.round(Number(card?.interval) || 0));
@@ -135,7 +179,13 @@ export function calculateSM2(card, quality, now = new Date()) {
     interval = 1;
   } else {
     easeFactor = computeNextEaseFactor(easeFactor, q);
-    interval = computePassingInterval(repetition, previousInterval, easeFactor, q);
+    interval = computePassingInterval(
+      repetition,
+      previousInterval,
+      easeFactor,
+      q,
+      mode
+    );
     repetition += 1;
   }
 
@@ -165,10 +215,15 @@ export function formatIntervalLabel(days, uiLang = 'vi') {
   return `${months} th`;
 }
 
-export function previewNextIntervals(card, uiLang = 'vi', now = new Date()) {
+export function previewNextIntervals(
+  card,
+  uiLang = 'vi',
+  now = new Date(),
+  mode = SM2_MODES.STANDARD
+) {
   const previews = {};
   for (const opt of REVIEW_OPTIONS) {
-    const result = calculateSM2(card, opt.quality, now);
+    const result = calculateSM2(card, opt.quality, now, mode);
     previews[opt.quality] = formatIntervalLabel(result.interval, uiLang);
   }
   return previews;

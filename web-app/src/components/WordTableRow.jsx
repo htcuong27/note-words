@@ -13,6 +13,7 @@ import { HighlightedContext } from './Flashcard';
 import PartOfSpeechBadge from './PartOfSpeechBadge';
 import PhoneticBadge from './PhoneticBadge';
 import { isWordDue } from '../utils/sm2';
+import { getTranslations } from '../utils/i18n';
 
 const WordTableRow = memo(function WordTableRow({
   item,
@@ -28,6 +29,7 @@ const WordTableRow = memo(function WordTableRow({
   lang,
   uiLang,
   showStructure = false,
+  isLeech = false,
   t,
   onStartEdit,
   onCancelEdit,
@@ -95,6 +97,11 @@ const WordTableRow = memo(function WordTableRow({
                 uiLang={uiLang}
                 size="sm"
               />
+              {isLeech && (
+                <span className="inline-flex items-center rounded-full bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 ring-1 ring-inset ring-rose-200">
+                  {getTranslations(uiLang).list.leechBadge}
+                </span>
+              )}
               {speechAvailable && (
                 <button
                   type="button"

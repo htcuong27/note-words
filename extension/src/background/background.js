@@ -13,9 +13,12 @@ import {
   ensureFreshAuthSession,
   getStoredAuthSession,
   hasAuthToken,
+  hasD1Token,
+  normalizeSyncBackend,
   saveCloudProfile,
   setGasUrlForEmail,
   signInWithGoogle,
+  SYNC_BACKEND_KEY,
 } from './auth';
 import {
   DEFAULT_SHEET_LANG,
@@ -32,6 +35,11 @@ const QUICK_RETRY_DELAY_MS = 1200;
 const MAX_PENDING_SAVES = 100;
 const MAX_RETRY_ATTEMPTS = 10;
 
+const DEFAULT_SYNC_API_URL = 'https://note-word.pages.dev/api/sync';
+const D1_SYNC_CURSOR_KEY = 'D1_SYNC_CURSOR';
+const D1_WORDS_CACHE_KEY = 'D1_WORDS_CACHE';
+const D1_MAX_OPS_PER_BATCH = 100;
+
 const PENDING_SAVES_KEY = 'PENDING_WORD_SAVES';
 const PENDING_REVIEWS_KEY = 'PENDING_REVIEW_UPDATES';
 const WEB_APP_TAB_PATTERNS = [
@@ -46,8 +54,16 @@ const CACHE_STORAGE_KEYS = [
   'CACHED_DUE_KEY',
   'CACHED_DUE_DATE',
 ];
+const ALL_CACHE_STORAGE_KEYS = [
+  'CACHED_ALL_WORDS',
+  'CACHED_ALL_UPDATED_AT',
+  'CACHED_ALL_KEY',
+  'CACHED_ALL_DATE',
+];
+const ALL_CACHE_TTL_MS = 30 * 60 * 1000;
 
 const inflightDueSyncs = new Map();
+const inflightAllSyncs = new Map();
 const inflightWordSaves = new Map();
 let inflightPendingFlush = null;
 let inflightReviewFlush = null;
@@ -88,6 +104,249 @@ function buildAuthPayload(authSession) {
     return { sessionToken: authSession.sessionToken };
   }
   return { idToken: authSession?.idToken || '' };
+}
+
+function getSyncApiUrl() {
+  try {
+    return (
+      String(import.meta.env?.VITE_SYNC_API_URL || '').trim() ||
+      DEFAULT_SYNC_API_URL
+    );
+  } catch {
+    return DEFAULT_SYNC_API_URL;
+  }
+}
+
+function getD1Bearer(authSession) {
+  return String(authSession?.profileToken || authSession?.idToken || '').trim();
+}
+
+function makeClientOpId(prefix = 'op') {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function filterDueWords(words, todayStr) {
+  if (!Array.isArray(words)) return [];
+  return words.filter((w) => {
+    const nextDate = String(w?.nextReviewDate || '').slice(0, 10);
+    return !nextDate || nextDate <= todayStr;
+  });
+}
+
+function buildD1ScopeKey(email, lang) {
+  return `${String(email || '').trim().toLowerCase()}::${lang}`;
+}
+
+async function getD1Cursor(email, lang) {
+  const data = await chrome.storage.local.get([D1_SYNC_CURSOR_KEY]);
+  const map =
+    data[D1_SYNC_CURSOR_KEY] && typeof data[D1_SYNC_CURSOR_KEY] === 'object'
+      ? data[D1_SYNC_CURSOR_KEY]
+      : {};
+  return Number(map[buildD1ScopeKey(email, lang)]) || 0;
+}
+
+async function getD1WordsMap(email, lang) {
+  const data = await chrome.storage.local.get([D1_WORDS_CACHE_KEY]);
+  const all =
+    data[D1_WORDS_CACHE_KEY] && typeof data[D1_WORDS_CACHE_KEY] === 'object'
+      ? data[D1_WORDS_CACHE_KEY]
+      : {};
+  const list = all[buildD1ScopeKey(email, lang)];
+  return Array.isArray(list) ? list : [];
+}
+
+async function mergeD1Delta(email, lang, syncData) {
+  const scopeKey = buildD1ScopeKey(email, lang);
+  const stored = await chrome.storage.local.get([
+    D1_WORDS_CACHE_KEY,
+    D1_SYNC_CURSOR_KEY,
+  ]);
+  const wordsCache =
+    stored[D1_WORDS_CACHE_KEY] && typeof stored[D1_WORDS_CACHE_KEY] === 'object'
+      ? { ...stored[D1_WORDS_CACHE_KEY] }
+      : {};
+  const cursorMap =
+    stored[D1_SYNC_CURSOR_KEY] && typeof stored[D1_SYNC_CURSOR_KEY] === 'object'
+      ? { ...stored[D1_SYNC_CURSOR_KEY] }
+      : {};
+
+  const byId = new Map();
+  if (!syncData?.fullSync && Array.isArray(wordsCache[scopeKey])) {
+    for (const w of wordsCache[scopeKey]) {
+      if (w?.id) byId.set(w.id, w);
+    }
+  }
+  if (Array.isArray(syncData?.upserted)) {
+    for (const w of syncData.upserted) {
+      if (w?.id) byId.set(w.id, w);
+    }
+  }
+  if (Array.isArray(syncData?.deletedIds)) {
+    for (const id of syncData.deletedIds) {
+      byId.delete(id);
+    }
+  }
+
+  const merged = Array.from(byId.values());
+  wordsCache[scopeKey] = merged;
+  if (Number(syncData?.serverTime) > 0) {
+    cursorMap[scopeKey] = Number(syncData.serverTime);
+  }
+
+  await chrome.storage.local.set({
+    [D1_WORDS_CACHE_KEY]: wordsCache,
+    [D1_SYNC_CURSOR_KEY]: cursorMap,
+  });
+
+  return merged;
+}
+
+async function postD1Sync(authSession, { lang, since = 0, ops = [] }, uiLang = 'vi') {
+  const bearer = getD1Bearer(authSession);
+  if (!bearer) {
+    return {
+      ok: false,
+      code: 'UNAUTHORIZED',
+      error:
+        uiLang === 'en'
+          ? 'Please sign in with Google to sync with Cloudflare D1.'
+          : 'Vui lòng đăng nhập Google để đồng bộ với Cloudflare D1.',
+    };
+  }
+
+  let response;
+  try {
+    response = await fetchWithTimeout(getSyncApiUrl(), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${bearer}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        lang,
+        since: Number(since) || 0,
+        clientToday: getTodayDateString(),
+        ops: Array.isArray(ops) ? ops.slice(0, D1_MAX_OPS_PER_BATCH) : [],
+      }),
+    });
+  } catch (err) {
+    const isTimeout =
+      err?.name === 'AbortError' || err?.message === 'REQUEST_TIMEOUT';
+    return {
+      ok: false,
+      code: isTimeout ? 'TIMEOUT' : 'NETWORK_ERROR',
+      error: isTimeout
+        ? uiLang === 'en'
+          ? 'Request to Cloudflare D1 timed out.'
+          : 'Yêu cầu tới Cloudflare D1 quá thời gian chờ.'
+        : err?.message || 'Network error',
+    };
+  }
+
+  if (response.status === 401) {
+    await clearStoredAuthSession();
+    await chrome.storage.local.remove(CACHE_STORAGE_KEYS);
+    await applyBadgeCount(0);
+    return {
+      ok: false,
+      code: 'UNAUTHORIZED',
+      httpStatus: 401,
+      error:
+        uiLang === 'en'
+          ? 'Session expired. Please sign in again.'
+          : 'Phiên đăng nhập hết hạn. Vui lòng đăng nhập lại.',
+    };
+  }
+
+  if (!response.ok) {
+    return {
+      ok: false,
+      httpStatus: response.status,
+      error: `HTTP ${response.status}`,
+    };
+  }
+
+  let json;
+  try {
+    json = await response.json();
+  } catch {
+    return {
+      ok: false,
+      code: 'INVALID_JSON',
+      error: 'Invalid JSON response from D1 sync API',
+    };
+  }
+
+  if (!json || json.success === false) {
+    return {
+      ok: false,
+      code: json?.code,
+      error: json?.error || 'D1 sync failed',
+    };
+  }
+
+  return { ok: true, data: json };
+}
+
+async function syncAndCacheD1DueWords({ lang, authSession, uiLang, force = false }) {
+  const userEmail = String(authSession?.email || '').trim().toLowerCase();
+  const cacheKey = buildCacheKey('d1', lang, userEmail);
+  const todayStr = getTodayDateString();
+
+  if (!force) {
+    const cached = await chrome.storage.local.get(CACHE_STORAGE_KEYS);
+    const updatedAt = Number(cached.CACHED_DUE_UPDATED_AT) || 0;
+    const isFresh =
+      cached.CACHED_DUE_KEY === cacheKey &&
+      cached.CACHED_DUE_DATE === todayStr &&
+      Array.isArray(cached.CACHED_DUE_WORDS) &&
+      Date.now() - updatedAt < CACHE_TTL_MS;
+
+    if (isFresh) {
+      await applyBadgeCount(cached.CACHED_DUE_WORDS.length);
+      return {
+        ok: true,
+        words: cached.CACHED_DUE_WORDS,
+        fromCache: true,
+        updatedAt,
+      };
+    }
+  }
+
+  if (inflightDueSyncs.has(cacheKey)) {
+    return await inflightDueSyncs.get(cacheKey);
+  }
+
+  const syncPromise = (async () => {
+    const existingList = await getD1WordsMap(userEmail, lang);
+    const since = existingList.length > 0 ? await getD1Cursor(userEmail, lang) : 0;
+    const res = await postD1Sync(authSession, { lang, since, ops: [] }, uiLang);
+    if (!res.ok) {
+      return { ...res, words: [] };
+    }
+
+    const merged = await mergeD1Delta(userEmail, lang, res.data);
+    const dueWords = filterDueWords(merged, todayStr);
+    const updatedAt = Date.now();
+    await chrome.storage.local.set({
+      CACHED_DUE_WORDS: dueWords,
+      CACHED_DUE_UPDATED_AT: updatedAt,
+      CACHED_DUE_KEY: cacheKey,
+      CACHED_DUE_DATE: todayStr,
+    });
+    await applyBadgeCount(dueWords.length);
+    return { ok: true, words: dueWords, fromCache: false, updatedAt };
+  })();
+
+  inflightDueSyncs.set(cacheKey, syncPromise);
+  try {
+    return await syncPromise;
+  } finally {
+    if (inflightDueSyncs.get(cacheKey) === syncPromise) {
+      inflightDueSyncs.delete(cacheKey);
+    }
+  }
 }
 
 function isRetryableResponse(res) {
@@ -268,7 +527,10 @@ async function postUpdateReviewOnce(gasUrl, authSession, reviewPayload, uiLang) 
   if (json && json.success === false) {
     if (json.code === 'UNAUTHORIZED') {
       await clearStoredAuthSession();
-      await chrome.storage.local.remove(CACHE_STORAGE_KEYS);
+      await chrome.storage.local.remove([
+        ...CACHE_STORAGE_KEYS,
+        ...ALL_CACHE_STORAGE_KEYS,
+      ]);
       await applyBadgeCount(0);
     }
     return {
@@ -378,7 +640,10 @@ async function postAddWordOnce(gasUrl, authSession, { lang, word, meaning, conte
   if (json && json.success === false) {
     if (json.code === 'UNAUTHORIZED') {
       await clearStoredAuthSession();
-      await chrome.storage.local.remove(CACHE_STORAGE_KEYS);
+      await chrome.storage.local.remove([
+        ...CACHE_STORAGE_KEYS,
+        ...ALL_CACHE_STORAGE_KEYS,
+      ]);
       await applyBadgeCount(0);
     }
     return {
@@ -436,22 +701,56 @@ async function fetchAndSyncDueWords({ force = false } = {}) {
       'GAS_WEB_APP_URL',
       'NOTE_WORD_LANG',
       'UI_LANG',
+      SYNC_BACKEND_KEY,
     ]);
     const uiLang = stored.UI_LANG === 'en' ? 'en' : 'vi';
+    const syncBackend = normalizeSyncBackend(stored[SYNC_BACKEND_KEY]);
     const gasUrl = normalizeGasUrl(stored.GAS_WEB_APP_URL);
     const sheetLang =
       String(stored.NOTE_WORD_LANG || DEFAULT_SHEET_LANG).trim() ||
       DEFAULT_SHEET_LANG;
 
+    if (syncBackend === 'd1') {
+      const authSession = await ensureFreshAuthSession('');
+      if (!hasD1Token(authSession)) {
+        await chrome.storage.local.remove([
+        ...CACHE_STORAGE_KEYS,
+        ...ALL_CACHE_STORAGE_KEYS,
+      ]);
+        await applyBadgeCount(0);
+        return {
+          ok: false,
+          code: 'UNAUTHORIZED',
+          error:
+            uiLang === 'en'
+              ? 'Please sign in with Google to sync due words.'
+              : 'Vui lòng đăng nhập Google để đồng bộ từ cần học.',
+          words: [],
+        };
+      }
+      return await syncAndCacheD1DueWords({
+        lang: sheetLang,
+        authSession,
+        uiLang,
+        force,
+      });
+    }
+
     if (!gasUrl) {
-      await chrome.storage.local.remove(CACHE_STORAGE_KEYS);
+      await chrome.storage.local.remove([
+        ...CACHE_STORAGE_KEYS,
+        ...ALL_CACHE_STORAGE_KEYS,
+      ]);
       await applyBadgeCount(0);
       return { ok: false, code: 'MISSING_URL', words: [] };
     }
 
     const authSession = await ensureFreshAuthSession(gasUrl);
     if (!hasAuthToken(authSession)) {
-      await chrome.storage.local.remove(CACHE_STORAGE_KEYS);
+      await chrome.storage.local.remove([
+        ...CACHE_STORAGE_KEYS,
+        ...ALL_CACHE_STORAGE_KEYS,
+      ]);
       await applyBadgeCount(0);
       return {
         ok: false,
@@ -520,7 +819,10 @@ async function fetchAndSyncDueWords({ force = false } = {}) {
       if (!json || json.success === false) {
         if (json?.code === 'UNAUTHORIZED') {
           await clearStoredAuthSession();
-          await chrome.storage.local.remove(CACHE_STORAGE_KEYS);
+          await chrome.storage.local.remove([
+        ...CACHE_STORAGE_KEYS,
+        ...ALL_CACHE_STORAGE_KEYS,
+      ]);
           await applyBadgeCount(0);
         }
         return {
@@ -575,15 +877,26 @@ async function flushPendingWordSaves() {
       return { ok: true, flushed: 0, remaining: 0 };
     }
 
-    const stored = await chrome.storage.sync.get(['GAS_WEB_APP_URL', 'UI_LANG']);
+    const stored = await chrome.storage.sync.get([
+      'GAS_WEB_APP_URL',
+      'UI_LANG',
+      SYNC_BACKEND_KEY,
+    ]);
     const uiLang = stored.UI_LANG === 'en' ? 'en' : 'vi';
+    const syncBackend = normalizeSyncBackend(stored[SYNC_BACKEND_KEY]);
     const activeGasUrl = normalizeGasUrl(stored.GAS_WEB_APP_URL);
-    if (!activeGasUrl) {
+    if (syncBackend !== 'd1' && !activeGasUrl) {
       return { ok: false, flushed: 0, remaining: pending.length };
     }
 
-    const authSession = await ensureFreshAuthSession(activeGasUrl);
-    if (!hasAuthToken(authSession)) {
+    const authSession = await ensureFreshAuthSession(
+      syncBackend === 'd1' ? '' : activeGasUrl
+    );
+    if (
+      syncBackend === 'd1'
+        ? !hasD1Token(authSession)
+        : !hasAuthToken(authSession)
+    ) {
       return { ok: false, flushed: 0, remaining: pending.length };
     }
 
@@ -593,11 +906,74 @@ async function flushPendingWordSaves() {
     let stopFlushing = false;
 
     for (const item of pending) {
-      if (
-        stopFlushing ||
-        item.gasUrl !== activeGasUrl ||
-        (item.email && activeEmail && item.email !== activeEmail)
-      ) {
+      const itemIsD1 = item.syncBackend === 'd1' || item.gasUrl === 'd1';
+      if (stopFlushing || (item.email && activeEmail && item.email !== activeEmail)) {
+        remaining.push(item);
+        continue;
+      }
+
+      if (itemIsD1 && syncBackend === 'd1') {
+        const lang = item.lang || DEFAULT_SHEET_LANG;
+        const since = await getD1Cursor(activeEmail, lang);
+        const d1Res = await postD1Sync(
+          authSession,
+          {
+            lang,
+            since,
+            ops: [
+              {
+                clientOpId: item.clientOpId || makeClientOpId('add'),
+                type: 'ADD',
+                payload: {
+                  word: item.word,
+                  meaning: item.meaning || '',
+                  context: item.context || '',
+                  sourceUrl: item.sourceUrl || '',
+                },
+              },
+            ],
+          },
+          uiLang
+        );
+
+        if (d1Res.ok) {
+          flushedCount += 1;
+          const merged = await mergeD1Delta(activeEmail, lang, d1Res.data);
+          const todayStr = getTodayDateString();
+          const dueWords = filterDueWords(merged, todayStr);
+          await chrome.storage.local.set({
+            CACHED_DUE_WORDS: dueWords,
+            CACHED_DUE_UPDATED_AT: Date.now(),
+            CACHED_DUE_KEY: buildCacheKey('d1', lang, activeEmail),
+            CACHED_DUE_DATE: todayStr,
+          });
+          await applyBadgeCount(dueWords.length);
+          continue;
+        }
+
+        if (d1Res.code === 'UNAUTHORIZED') {
+          remaining.push(item);
+          stopFlushing = true;
+          continue;
+        }
+        if (isRetryableResponse(d1Res)) {
+          const nextAttempts = (Number(item.attempts) || 1) + 1;
+          if (nextAttempts < MAX_RETRY_ATTEMPTS) {
+            remaining.push({
+              ...item,
+              attempts: nextAttempts,
+              lastError: d1Res.error || '',
+              updatedAt: Date.now(),
+            });
+          }
+          if (d1Res.code === 'NETWORK_ERROR' || d1Res.code === 'TIMEOUT') {
+            stopFlushing = true;
+          }
+        }
+        continue;
+      }
+
+      if (itemIsD1 || item.gasUrl !== activeGasUrl || syncBackend === 'd1') {
         remaining.push(item);
         continue;
       }
@@ -674,15 +1050,26 @@ async function flushPendingReviewUpdates() {
       return { ok: true, flushed: 0, remaining: 0 };
     }
 
-    const stored = await chrome.storage.sync.get(['GAS_WEB_APP_URL', 'UI_LANG']);
+    const stored = await chrome.storage.sync.get([
+      'GAS_WEB_APP_URL',
+      'UI_LANG',
+      SYNC_BACKEND_KEY,
+    ]);
     const uiLang = stored.UI_LANG === 'en' ? 'en' : 'vi';
+    const syncBackend = normalizeSyncBackend(stored[SYNC_BACKEND_KEY]);
     const activeGasUrl = normalizeGasUrl(stored.GAS_WEB_APP_URL);
-    if (!activeGasUrl) {
+    if (syncBackend !== 'd1' && !activeGasUrl) {
       return { ok: false, flushed: 0, remaining: pending.length };
     }
 
-    const authSession = await ensureFreshAuthSession(activeGasUrl);
-    if (!hasAuthToken(authSession)) {
+    const authSession = await ensureFreshAuthSession(
+      syncBackend === 'd1' ? '' : activeGasUrl
+    );
+    if (
+      syncBackend === 'd1'
+        ? !hasD1Token(authSession)
+        : !hasAuthToken(authSession)
+    ) {
       return { ok: false, flushed: 0, remaining: pending.length };
     }
 
@@ -692,11 +1079,83 @@ async function flushPendingReviewUpdates() {
     let stopFlushing = false;
 
     for (const item of pending) {
-      if (
-        stopFlushing ||
-        item.gasUrl !== activeGasUrl ||
-        (item.email && activeEmail && item.email !== activeEmail)
-      ) {
+      const itemIsD1 = item.syncBackend === 'd1' || item.gasUrl === 'd1';
+      if (stopFlushing || (item.email && activeEmail && item.email !== activeEmail)) {
+        remaining.push(item);
+        continue;
+      }
+
+      if (itemIsD1 && syncBackend === 'd1') {
+        const lang = item.lang || DEFAULT_SHEET_LANG;
+        const since = await getD1Cursor(activeEmail, lang);
+        const d1Res = await postD1Sync(
+          authSession,
+          {
+            lang,
+            since,
+            ops: [
+              {
+                clientOpId: item.clientOpId || makeClientOpId('rev'),
+                type: 'REVIEW',
+                payload: {
+                  id: item.id,
+                  repetition: item.repetition,
+                  interval: item.interval,
+                  easeFactor: item.easeFactor,
+                  nextReviewDate: item.nextReviewDate,
+                  lastReviewedAt: item.lastReviewedAt,
+                  quality: item.quality,
+                  reviewDate: getTodayDateString(),
+                },
+              },
+            ],
+          },
+          uiLang
+        );
+
+        if (d1Res.ok) {
+          flushedCount += 1;
+          await mergeD1Delta(activeEmail, lang, d1Res.data);
+          await removeWordFromDueCache('d1', lang, activeEmail, item.id);
+          await notifyWebTabsReviewUpdated({
+            id: item.id,
+            word: item.word || '',
+            sheetLang: lang,
+            gasUrl: activeGasUrl,
+            userEmail: activeEmail,
+            repetition: item.repetition,
+            interval: item.interval,
+            easeFactor: item.easeFactor,
+            nextReviewDate: item.nextReviewDate,
+            lastReviewedAt: item.lastReviewedAt,
+            quality: item.quality,
+          });
+          continue;
+        }
+
+        if (d1Res.code === 'UNAUTHORIZED') {
+          remaining.push(item);
+          stopFlushing = true;
+          continue;
+        }
+        if (isRetryableResponse(d1Res)) {
+          const nextAttempts = (Number(item.attempts) || 1) + 1;
+          if (nextAttempts < MAX_RETRY_ATTEMPTS) {
+            remaining.push({
+              ...item,
+              attempts: nextAttempts,
+              lastError: d1Res.error || '',
+              updatedAt: Date.now(),
+            });
+          }
+          if (d1Res.code === 'NETWORK_ERROR' || d1Res.code === 'TIMEOUT') {
+            stopFlushing = true;
+          }
+        }
+        continue;
+      }
+
+      if (itemIsD1 || item.gasUrl !== activeGasUrl || syncBackend === 'd1') {
         remaining.push(item);
         continue;
       }
@@ -781,15 +1240,17 @@ async function handleReviewWord(payload) {
     'GAS_WEB_APP_URL',
     'NOTE_WORD_LANG',
     'UI_LANG',
+    SYNC_BACKEND_KEY,
   ]);
   const uiLang = stored.UI_LANG === 'en' ? 'en' : 'vi';
+  const syncBackend = normalizeSyncBackend(stored[SYNC_BACKEND_KEY]);
   const gasUrl = normalizeGasUrl(stored.GAS_WEB_APP_URL);
-  if (!gasUrl) {
+  if (syncBackend !== 'd1' && !gasUrl) {
     return { ok: false, code: 'MISSING_URL' };
   }
 
-  const authSession = await ensureFreshAuthSession(gasUrl);
-  if (!hasAuthToken(authSession)) {
+  const authSession = await ensureFreshAuthSession(syncBackend === 'd1' ? '' : gasUrl);
+  if (syncBackend === 'd1' ? !hasD1Token(authSession) : !hasAuthToken(authSession)) {
     return { ok: false, code: 'UNAUTHORIZED' };
   }
 
@@ -814,8 +1275,68 @@ async function handleReviewWord(payload) {
     quality: Number(payload?.quality) || 1,
   };
 
+  const backendKey = syncBackend === 'd1' ? 'd1' : gasUrl;
   // Update local due cache & badge immediately so popup/badge stay consistent
-  await removeWordFromDueCache(gasUrl, lang, userEmail, id);
+  await removeWordFromDueCache(backendKey, lang, userEmail, id);
+
+  if (syncBackend === 'd1') {
+    const clientOpId = makeClientOpId('rev');
+    const since = await getD1Cursor(userEmail, lang);
+    let result = await postD1Sync(
+      authSession,
+      {
+        lang,
+        since,
+        ops: [
+          {
+            clientOpId,
+            type: 'REVIEW',
+            payload: {
+              id,
+              repetition: reviewPayload.repetition,
+              interval: reviewPayload.interval,
+              easeFactor: reviewPayload.easeFactor,
+              nextReviewDate: reviewPayload.nextReviewDate,
+              lastReviewedAt: reviewPayload.lastReviewedAt,
+              quality: reviewPayload.quality,
+              reviewDate: getTodayDateString(),
+            },
+          },
+        ],
+      },
+      uiLang
+    );
+
+    if (!result.ok && isRetryableResponse(result)) {
+      await enqueuePendingReviewUpdate({
+        key: `${buildCacheKey('d1', lang, userEmail)}::${id}`,
+        syncBackend: 'd1',
+        gasUrl: 'd1',
+        clientOpId,
+        email: userEmail,
+        ...reviewPayload,
+        lastError: result.error || '',
+      });
+      return { ok: true, queued: true };
+    }
+    if (!result.ok) return result;
+
+    await mergeD1Delta(userEmail, lang, result.data);
+    await notifyWebTabsReviewUpdated({
+      id,
+      word: reviewPayload.word,
+      sheetLang: lang,
+      gasUrl,
+      userEmail,
+      repetition: reviewPayload.repetition,
+      interval: reviewPayload.interval,
+      easeFactor: reviewPayload.easeFactor,
+      nextReviewDate: reviewPayload.nextReviewDate,
+      lastReviewedAt: reviewPayload.lastReviewedAt,
+      quality: reviewPayload.quality,
+    });
+    return { ok: true, data: result.data };
+  }
 
   let result = await postUpdateReviewOnce(gasUrl, authSession, reviewPayload, uiLang);
 
@@ -864,11 +1385,13 @@ async function handleSaveWord(payload) {
     'GAS_WEB_APP_URL',
     'NOTE_WORD_LANG',
     'UI_LANG',
+    SYNC_BACKEND_KEY,
   ]);
   const uiLang = stored.UI_LANG === 'en' ? 'en' : 'vi';
+  const syncBackend = normalizeSyncBackend(stored[SYNC_BACKEND_KEY]);
   const gasUrl = normalizeGasUrl(stored.GAS_WEB_APP_URL);
 
-  if (!gasUrl) {
+  if (syncBackend !== 'd1' && !gasUrl) {
     return {
       ok: false,
       code: 'MISSING_URL',
@@ -879,8 +1402,8 @@ async function handleSaveWord(payload) {
     };
   }
 
-  const authSession = await ensureFreshAuthSession(gasUrl);
-  if (!hasAuthToken(authSession)) {
+  const authSession = await ensureFreshAuthSession(syncBackend === 'd1' ? '' : gasUrl);
+  if (syncBackend === 'd1' ? !hasD1Token(authSession) : !hasAuthToken(authSession)) {
     return {
       ok: false,
       code: 'UNAUTHORIZED',
@@ -911,9 +1434,77 @@ async function handleSaveWord(payload) {
 
   const userEmail = String(authSession.email || '').trim().toLowerCase();
   const wordKey = normalizeWordKey(word);
-  const saveLockKey = `${buildCacheKey(gasUrl, lang, userEmail)}::${wordKey}`;
+  const backendKey = syncBackend === 'd1' ? 'd1' : gasUrl;
+  const saveLockKey = `${buildCacheKey(backendKey, lang, userEmail)}::${wordKey}`;
   if (inflightWordSaves.has(saveLockKey)) {
     return await inflightWordSaves.get(saveLockKey);
+  }
+
+  if (syncBackend === 'd1') {
+    const savePromise = (async () => {
+      const clientOpId = makeClientOpId('add');
+      const since = await getD1Cursor(userEmail, lang);
+      const res = await postD1Sync(
+        authSession,
+        {
+          lang,
+          since,
+          ops: [
+            {
+              clientOpId,
+              type: 'ADD',
+              payload: { word, meaning, context, sourceUrl },
+            },
+          ],
+        },
+        uiLang
+      );
+
+      if (!res.ok) {
+        if (isRetryableResponse(res)) {
+          await enqueuePendingWordSave({
+            key: saveLockKey,
+            syncBackend: 'd1',
+            gasUrl: 'd1',
+            clientOpId,
+            email: userEmail,
+            lang,
+            word,
+            meaning,
+            context,
+            sourceUrl,
+            lastError: res.error || '',
+          });
+          return { ok: true, queued: true, data: { word } };
+        }
+        return res;
+      }
+
+      const merged = await mergeD1Delta(userEmail, lang, res.data);
+      const todayStr = getTodayDateString();
+      const dueWords = filterDueWords(merged, todayStr);
+      await chrome.storage.local.set({
+        CACHED_DUE_WORDS: dueWords,
+        CACHED_DUE_UPDATED_AT: Date.now(),
+        CACHED_DUE_KEY: buildCacheKey('d1', lang, userEmail),
+        CACHED_DUE_DATE: todayStr,
+      });
+      await applyBadgeCount(dueWords.length);
+
+      const firstResult = Array.isArray(res.data?.results) ? res.data.results[0] : null;
+      return {
+        ok: true,
+        duplicate: Boolean(firstResult?.duplicate),
+        data: firstResult?.item || { word },
+      };
+    })();
+
+    inflightWordSaves.set(saveLockKey, savePromise);
+    try {
+      return await savePromise;
+    } finally {
+      inflightWordSaves.delete(saveLockKey);
+    }
   }
 
   const savePromise = (async () => {
@@ -1096,7 +1687,43 @@ async function handleLookupWord(payload) {
 }
 
 async function handleListLangs() {
-  const stored = await chrome.storage.sync.get(['GAS_WEB_APP_URL']);
+  const stored = await chrome.storage.sync.get([
+    'GAS_WEB_APP_URL',
+    SYNC_BACKEND_KEY,
+  ]);
+  const syncBackend = normalizeSyncBackend(stored[SYNC_BACKEND_KEY]);
+  if (syncBackend === 'd1') {
+    const authSession = await ensureFreshAuthSession('');
+    const bearer = getD1Bearer(authSession);
+    if (!bearer) return { ok: false, langs: [] };
+    try {
+      const url = `${getSyncApiUrl()}?action=LIST_LANGS&clientToday=${encodeURIComponent(
+        getTodayDateString()
+      )}`;
+      const response = await fetchWithTimeout(
+        url,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${bearer}` },
+        },
+        8000
+      );
+      if (!response.ok) return { ok: false, langs: [] };
+      const json = await response.json();
+      const rawList = Array.isArray(json?.languages) ? json.languages : null;
+      if (!json || json.success === false || !rawList) {
+        return { ok: false, langs: [] };
+      }
+      const langs = rawList
+        .map((item) => (typeof item === 'string' ? item : item?.lang || item?.name || ''))
+        .map((s) => String(s).trim())
+        .filter(Boolean);
+      return { ok: true, langs };
+    } catch {
+      return { ok: false, langs: [] };
+    }
+  }
+
   const gasUrl = normalizeGasUrl(stored.GAS_WEB_APP_URL);
   if (!gasUrl) return { ok: false, langs: [] };
 
@@ -1274,10 +1901,154 @@ chrome.storage.onChanged.addListener(async (changes, areaName) => {
   if (areaName === 'sync' && changes.UI_LANG) {
     await setupContextMenu(changes.UI_LANG.newValue === 'en' ? 'en' : 'vi');
   }
-  if (areaName === 'sync' && (changes.GAS_WEB_APP_URL || changes.NOTE_WORD_LANG)) {
+  if (
+    areaName === 'sync' &&
+    (changes.GAS_WEB_APP_URL || changes.NOTE_WORD_LANG || changes[SYNC_BACKEND_KEY])
+  ) {
+    await chrome.storage.local.remove(ALL_CACHE_STORAGE_KEYS);
     await fetchAndSyncDueWords({ force: true });
   }
 });
+
+async function fetchAllWordsForHighlight({ force = false } = {}) {
+  try {
+    const stored = await chrome.storage.sync.get([
+      'GAS_WEB_APP_URL',
+      'NOTE_WORD_LANG',
+      'UI_LANG',
+      SYNC_BACKEND_KEY,
+    ]);
+    const uiLang = stored.UI_LANG === 'en' ? 'en' : 'vi';
+    const syncBackend = normalizeSyncBackend(stored[SYNC_BACKEND_KEY]);
+    const gasUrl = normalizeGasUrl(stored.GAS_WEB_APP_URL);
+    const sheetLang =
+      String(stored.NOTE_WORD_LANG || DEFAULT_SHEET_LANG).trim() ||
+      DEFAULT_SHEET_LANG;
+
+    if (syncBackend === 'd1') {
+      const authSession = await ensureFreshAuthSession('');
+      if (!hasD1Token(authSession)) {
+        await chrome.storage.local.remove(ALL_CACHE_STORAGE_KEYS);
+        return { ok: false, code: 'UNAUTHORIZED', words: [] };
+      }
+      await syncAndCacheD1DueWords({
+        lang: sheetLang,
+        authSession,
+        uiLang,
+        force,
+      });
+      const userEmail = String(authSession?.email || '').trim().toLowerCase();
+      const allWords = (await getD1WordsMap(userEmail, sheetLang)).filter(
+        (w) => w && !w.deleted
+      );
+      await chrome.storage.local.set({
+        CACHED_ALL_WORDS: allWords,
+        CACHED_ALL_UPDATED_AT: Date.now(),
+        CACHED_ALL_KEY: buildCacheKey('d1', sheetLang, userEmail),
+        CACHED_ALL_DATE: getTodayDateString(),
+      });
+      return { ok: true, words: allWords, fromCache: false };
+    }
+
+    if (!gasUrl) {
+      await chrome.storage.local.remove(ALL_CACHE_STORAGE_KEYS);
+      return { ok: false, code: 'MISSING_URL', words: [] };
+    }
+
+    const authSession = await ensureFreshAuthSession(gasUrl);
+    if (!hasAuthToken(authSession)) {
+      await chrome.storage.local.remove(ALL_CACHE_STORAGE_KEYS);
+      return { ok: false, code: 'UNAUTHORIZED', words: [] };
+    }
+
+    const userEmail = authSession.email || '';
+    const cacheKey = buildCacheKey(gasUrl, sheetLang, userEmail);
+    const todayStr = getTodayDateString();
+
+    if (!force) {
+      const cached = await chrome.storage.local.get(ALL_CACHE_STORAGE_KEYS);
+      const updatedAt = Number(cached.CACHED_ALL_UPDATED_AT) || 0;
+      const isFresh =
+        cached.CACHED_ALL_KEY === cacheKey &&
+        cached.CACHED_ALL_DATE === todayStr &&
+        Array.isArray(cached.CACHED_ALL_WORDS) &&
+        Date.now() - updatedAt < ALL_CACHE_TTL_MS;
+
+      if (isFresh) {
+        return {
+          ok: true,
+          words: cached.CACHED_ALL_WORDS,
+          fromCache: true,
+          updatedAt,
+        };
+      }
+    }
+
+    if (inflightAllSyncs.has(cacheKey)) {
+      return await inflightAllSyncs.get(cacheKey);
+    }
+
+    const syncPromise = (async () => {
+      const response = await fetchWithTimeout(gasUrl, {
+        method: 'POST',
+        redirect: 'follow',
+        credentials: 'omit',
+        headers: {
+          'Content-Type': 'text/plain;charset=utf-8',
+        },
+        body: JSON.stringify({
+          action: 'GET_WORDS',
+          lang: sheetLang,
+          dueOnly: false,
+          ...buildAuthPayload(authSession),
+        }),
+      });
+
+      if (!response.ok) {
+        return { ok: false, error: `HTTP ${response.status}`, words: [] };
+      }
+
+      const json = await response.json();
+      if (!json || json.success === false) {
+        if (json?.code === 'UNAUTHORIZED') {
+          await clearStoredAuthSession();
+          await chrome.storage.local.remove(ALL_CACHE_STORAGE_KEYS);
+        }
+        return {
+          ok: false,
+          code: json?.code,
+          error: json?.error || 'GAS request failed',
+          words: [],
+        };
+      }
+
+      const words = Array.isArray(json.data) ? json.data : [];
+      const updatedAt = Date.now();
+      await chrome.storage.local.set({
+        CACHED_ALL_WORDS: words,
+        CACHED_ALL_UPDATED_AT: updatedAt,
+        CACHED_ALL_KEY: cacheKey,
+        CACHED_ALL_DATE: todayStr,
+      });
+      return { ok: true, words, fromCache: false, updatedAt };
+    })();
+
+    inflightAllSyncs.set(cacheKey, syncPromise);
+    try {
+      return await syncPromise;
+    } finally {
+      if (inflightAllSyncs.get(cacheKey) === syncPromise) {
+        inflightAllSyncs.delete(cacheKey);
+      }
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.message || 'Unknown error',
+      words: [],
+    };
+  }
+}
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || !message.type) {
@@ -1329,6 +2100,21 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === 'GET_HIGHLIGHT_WORDS') {
+    (async () => {
+      const scope = message.scope === 'all' ? 'all' : 'due_only';
+      const result =
+        scope === 'all'
+          ? await fetchAllWordsForHighlight({ force: Boolean(message.force) })
+          : await fetchAndSyncDueWords({ force: Boolean(message.force) });
+      sendResponse({
+        ok: Boolean(result?.ok),
+        words: Array.isArray(result?.words) ? result.words : [],
+      });
+    })();
+    return true;
+  }
+
   if (message.type === 'REFRESH_DUE_WORDS') {
     (async () => {
       if (message.force) {
@@ -1365,7 +2151,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         interactive: true,
       });
       let dueSync = null;
-      if (result.ok && result.gasUrl) {
+      if (result.ok && (result.gasUrl || result.syncBackend === 'd1')) {
         await flushPendingWordSaves();
         await flushPendingReviewUpdates();
         dueSync = await fetchAndSyncDueWords({ force: true });
@@ -1379,7 +2165,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     (async () => {
       await clearStoredAuthSession({ explicit: true });
       await chrome.storage.sync.set({ GAS_WEB_APP_URL: '' });
-      await chrome.storage.local.remove(CACHE_STORAGE_KEYS);
+      await chrome.storage.local.remove([
+        ...CACHE_STORAGE_KEYS,
+        ...ALL_CACHE_STORAGE_KEYS,
+      ]);
       await applyBadgeCount(0);
       sendResponse({ ok: true });
     })();
@@ -1391,13 +2180,21 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       const payload = message.payload || {};
       const session = await getStoredAuthSession();
       const email = session?.email || '';
+      const syncBackend = normalizeSyncBackend(payload.syncBackend);
       const savedUrl = await setGasUrlForEmail(email, payload.gasUrl);
+      await chrome.storage.sync.set({ [SYNC_BACKEND_KEY]: syncBackend });
       const cloudRes = await saveCloudProfile({
         gasUrl: savedUrl,
         defaultLang: payload.defaultLang || DEFAULT_SHEET_LANG,
         uiLang: payload.uiLang === 'en' ? 'en' : 'vi',
+        syncBackend,
       });
-      sendResponse({ ok: true, gasUrl: savedUrl, synced: Boolean(cloudRes) });
+      sendResponse({
+        ok: true,
+        gasUrl: savedUrl,
+        syncBackend,
+        synced: Boolean(cloudRes),
+      });
     })();
     return true;
   }

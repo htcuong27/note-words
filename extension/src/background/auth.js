@@ -10,9 +10,14 @@ import { fetchWithTimeout, normalizeGasUrl } from '../utils/common';
 export const AUTH_SESSION_KEY = 'AUTH_SESSION';
 export const AUTH_EXPLICIT_SIGN_OUT_KEY = 'AUTH_EXPLICIT_SIGN_OUT';
 export const GAS_URLS_BY_EMAIL_KEY = 'GAS_WEB_APP_URLS_BY_EMAIL';
+export const SYNC_BACKEND_KEY = 'SYNC_BACKEND';
 const DEFAULT_PROFILE_API_URL = 'https://note-word.pages.dev/api/profile';
 const EXPIRY_BUFFER_SEC = 60;
 const SESSION_RENEW_THRESHOLD_SEC = 7 * 24 * 60 * 60; // Renew when < 7 days remain
+
+export function normalizeSyncBackend(value) {
+  return value === 'd1' ? 'd1' : 'gas';
+}
 
 function getProfileApiUrl() {
   try {
@@ -41,7 +46,11 @@ export function parseJwtPayload(token) {
 }
 
 export function hasAuthToken(session) {
-  return Boolean(session && (session.sessionToken || session.idToken));
+  return Boolean(session && (session.sessionToken || session.idToken || session.profileToken));
+}
+
+export function hasD1Token(session) {
+  return Boolean(session && (session.profileToken || session.idToken));
 }
 
 export function isSessionExpired(session) {
@@ -159,13 +168,15 @@ export async function fetchCloudProfile({ idToken, profileToken } = {}) {
 }
 
 export async function saveCloudProfile({
-  gasUrl,
+  gasUrl = '',
   defaultLang = 'English',
   uiLang = 'vi',
+  syncBackend = 'gas',
   idToken,
   profileToken,
 } = {}) {
   const cleanGasUrl = normalizeGasUrl(gasUrl);
+  const normalizedBackend = normalizeSyncBackend(syncBackend);
   const storedSession = await getStoredAuthSession();
   const bearer = String(
     profileToken ||
@@ -174,7 +185,16 @@ export async function saveCloudProfile({
       storedSession?.idToken ||
       ''
   ).trim();
-  if (!bearer || !cleanGasUrl) return null;
+  if (!bearer || (normalizedBackend !== 'd1' && !cleanGasUrl)) return null;
+
+  const payload = {
+    defaultLang,
+    uiLang,
+    syncBackend: normalizedBackend,
+  };
+  if (cleanGasUrl) {
+    payload.gasUrl = cleanGasUrl;
+  }
 
   try {
     const response = await fetchWithTimeout(getProfileApiUrl(), {
@@ -183,11 +203,7 @@ export async function saveCloudProfile({
         Authorization: `Bearer ${bearer}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        gasUrl: cleanGasUrl,
-        defaultLang,
-        uiLang,
-      }),
+      body: JSON.stringify(payload),
     });
     if (!response.ok) return null;
     const json = await response.json();
@@ -420,8 +436,11 @@ export async function signInWithGoogle({ interactive = true } = {}) {
   const resolvedEmail = cloudRes?.email || email;
   const localGasUrl = await getGasUrlForEmail(resolvedEmail);
   const resolvedGasUrl = normalizeGasUrl(cloudProfile?.gasUrl || localGasUrl);
+  const resolvedSyncBackend = normalizeSyncBackend(cloudProfile?.syncBackend);
 
-  const syncUpdates = {};
+  const syncUpdates = {
+    [SYNC_BACKEND_KEY]: resolvedSyncBackend,
+  };
   if (cloudProfile?.defaultLang) {
     syncUpdates.NOTE_WORD_LANG = cloudProfile.defaultLang;
   }
@@ -429,9 +448,7 @@ export async function signInWithGoogle({ interactive = true } = {}) {
     syncUpdates.UI_LANG = cloudProfile.uiLang;
     syncUpdates.UI_LANG_UPDATED_AT = Date.now();
   }
-  if (Object.keys(syncUpdates).length > 0) {
-    await chrome.storage.sync.set(syncUpdates);
-  }
+  await chrome.storage.sync.set(syncUpdates);
 
   // Always isolate active GAS_WEB_APP_URL to the signed-in account
   await setGasUrlForEmail(resolvedEmail, resolvedGasUrl);
@@ -460,6 +477,7 @@ export async function signInWithGoogle({ interactive = true } = {}) {
       gasUrl: resolvedGasUrl,
       defaultLang: currentSync.NOTE_WORD_LANG || 'English',
       uiLang: currentSync.UI_LANG === 'en' ? 'en' : 'vi',
+      syncBackend: resolvedSyncBackend,
       profileToken: cloudRes.profileToken,
     });
   }
@@ -469,8 +487,13 @@ export async function signInWithGoogle({ interactive = true } = {}) {
     if (!exchanged.ok) {
       return exchanged;
     }
-    return { ok: true, session: exchanged.session, gasUrl: resolvedGasUrl };
+    return {
+      ok: true,
+      session: exchanged.session,
+      gasUrl: resolvedGasUrl,
+      syncBackend: resolvedSyncBackend,
+    };
   }
 
-  return { ok: true, session, gasUrl: '' };
+  return { ok: true, session, gasUrl: '', syncBackend: resolvedSyncBackend };
 }

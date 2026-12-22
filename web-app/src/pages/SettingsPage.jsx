@@ -3,16 +3,27 @@ import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
+  Database,
   Globe,
   Loader2,
   LogOut,
   PlugZap,
   Save,
+  Sparkles,
   UserCheck,
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES, getWords } from '../utils/api';
+import { getAiConfig, setAiConfig, testAiConnection } from '../utils/aiClient';
+import {
+  clearD1Cursor,
+  getSyncBackend,
+  migrateGasWordsToD1,
+  setSyncBackend,
+} from '../utils/d1Sync';
+import { saveUserProfile } from '../utils/profileApi';
 import { getGasUrlValidationMessage } from '../utils/gasUrl';
 import { UI_LANGUAGES, getTranslations } from '../utils/i18n';
+import { SM2_MODES, getSm2Mode, setSm2Mode } from '../utils/sm2';
 import { THEMES } from '../utils/theme';
 
 export default function SettingsPage({
@@ -32,6 +43,14 @@ export default function SettingsPage({
   const [savedNotice, setSavedNotice] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
+  const [sm2Mode, setSm2ModeState] = useState(() => getSm2Mode());
+  const [aiConfig, setAiConfigState] = useState(() => getAiConfig());
+  const [aiTesting, setAiTesting] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState(null);
+  const [aiSavedNotice, setAiSavedNotice] = useState(false);
+  const [syncBackend, setSyncBackendState] = useState(() => getSyncBackend());
+  const [migrating, setMigrating] = useState(false);
+  const [migrateStatus, setMigrateStatus] = useState(null);
   const urlInputRef = useRef(null);
   const savedNoticeTimerRef = useRef(null);
 
@@ -64,6 +83,7 @@ export default function SettingsPage({
       lang: langInput,
       uiLanguage: uiLang,
     });
+    setSm2Mode(sm2Mode);
     setSavedNotice(true);
     if (savedNoticeTimerRef.current !== null) {
       clearTimeout(savedNoticeTimerRef.current);
@@ -115,6 +135,88 @@ export default function SettingsPage({
       });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleSaveAiConfig = (patch) => {
+    const next = { ...aiConfig, ...patch };
+    setAiConfigState(next);
+    setAiConfig(next);
+    setAiSavedNotice(true);
+    setAiTestResult(null);
+  };
+
+  const handleChangeSyncBackend = async (nextBackend) => {
+    const saved = setSyncBackend(nextBackend);
+    setSyncBackendState(saved);
+    setMigrateStatus(null);
+    if (authSession) {
+      await saveUserProfile({
+        gasUrl: urlInput.trim() || apiUrl || '',
+        defaultLang: langInput,
+        uiLang,
+        syncBackend: saved,
+        idToken: authSession.idToken,
+        profileToken: authSession.profileToken,
+      }).catch(() => {});
+    }
+  };
+
+  const handleMigrateToD1 = async () => {
+    const targetUrl = (urlInput || apiUrl || '').trim();
+    if (!targetUrl) {
+      setMigrateStatus({ ok: false, message: t.syncMigrateNoUrl });
+      return;
+    }
+    if (!authSession?.profileToken && !authSession?.idToken && !authSession?.sessionToken) {
+      setMigrateStatus({ ok: false, message: t.signInBeforeTest });
+      return;
+    }
+    setMigrating(true);
+    setMigrateStatus(null);
+    try {
+      const sheetWords = await getWords({
+        url: targetUrl,
+        lang: langInput,
+        dueOnly: false,
+        forceRefresh: true,
+      });
+      const res = await migrateGasWordsToD1({
+        words: sheetWords,
+        lang: langInput,
+      });
+      clearD1Cursor(langInput);
+      setMigrateStatus({
+        ok: res.failedCount === 0,
+        message: t.syncMigrateDone(res.addedWords.length, res.total, res.failedCount),
+      });
+    } catch (err) {
+      setMigrateStatus({
+        ok: false,
+        message: t.syncMigrateFail(err?.message || ''),
+      });
+    } finally {
+      setMigrating(false);
+    }
+  };
+
+  const handleTestAi = async () => {
+    setAiTesting(true);
+    setAiTestResult(null);
+    try {
+      const res = await testAiConnection(aiConfig);
+      if (res && res.ok !== false) {
+        setAiTestResult({ ok: true, message: t.aiTestOk });
+      } else {
+        setAiTestResult({
+          ok: false,
+          message: t.aiTestFail(res?.error || res?.code || ''),
+        });
+      }
+    } catch (err) {
+      setAiTestResult({ ok: false, message: t.aiTestFail(err?.message) });
+    } finally {
+      setAiTesting(false);
     }
   };
 
@@ -282,6 +384,33 @@ export default function SettingsPage({
           </select>
         </div>
 
+        {/* SM-2 Speed */}
+        <div className="space-y-1.5 border-t border-stone-100 pt-5">
+          <label
+            htmlFor="sm2-mode-select"
+            className="block text-sm font-semibold text-stone-800"
+          >
+            {t.sm2ModeLabel}
+          </label>
+          <p id="sm2-mode-hint" className="text-xs text-stone-600">
+            {t.sm2ModeHint}
+          </p>
+          <select
+            id="sm2-mode-select"
+            value={sm2Mode}
+            onChange={(e) => {
+              const next = setSm2Mode(e.target.value);
+              setSm2ModeState(next);
+              setSavedNotice(false);
+            }}
+            aria-describedby="sm2-mode-hint"
+            className="nw-select w-full"
+          >
+            <option value={SM2_MODES.STANDARD}>{t.sm2Standard}</option>
+            <option value={SM2_MODES.GENTLE}>{t.sm2Gentle}</option>
+          </select>
+        </div>
+
         {/* Action Buttons */}
         <div className="flex flex-wrap items-center gap-2.5 pt-2">
           <button
@@ -340,6 +469,182 @@ export default function SettingsPage({
           </div>
         )}
       </form>
+
+      {/* AI Assistant Card */}
+      <section className="space-y-4 rounded-2xl border border-stone-200 bg-white p-6 shadow-xs">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-blue-700" aria-hidden="true" />
+            <h2 className="nw-headword text-sm font-bold text-stone-900">
+              {t.aiTitle}
+            </h2>
+          </div>
+          <p className="text-xs text-stone-600">{t.aiSubtitle}</p>
+        </div>
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="ai-mode-select"
+            className="block text-sm font-semibold text-stone-800"
+          >
+            {t.aiModeLabel}
+          </label>
+          <select
+            id="ai-mode-select"
+            value={aiConfig.mode || 'auto'}
+            onChange={(e) => handleSaveAiConfig({ mode: e.target.value })}
+            className="nw-select w-full"
+          >
+            <option value="auto">{t.aiModeAuto}</option>
+            <option value="byok">{t.aiModeByok}</option>
+            <option value="off">{t.aiModeOff}</option>
+          </select>
+        </div>
+
+        {(aiConfig.mode === 'byok' || aiConfig.mode === 'auto') && (
+          <div className="space-y-1.5">
+            <label
+              htmlFor="ai-key-input"
+              className="block text-sm font-semibold text-stone-800"
+            >
+              {t.aiKeyLabel}
+            </label>
+            <input
+              id="ai-key-input"
+              type="password"
+              value={aiConfig.geminiApiKey || ''}
+              onChange={(e) =>
+                handleSaveAiConfig({ geminiApiKey: e.target.value })
+              }
+              placeholder={t.aiKeyPlaceholder}
+              autoComplete="off"
+              className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 font-mono text-sm text-stone-900 placeholder:text-stone-400 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 focus:outline-none"
+            />
+            <p className="text-xs text-stone-500">{t.aiKeyHint}</p>
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="ai-level-select"
+            className="block text-sm font-semibold text-stone-800"
+          >
+            {t.aiLevelLabel}
+          </label>
+          <select
+            id="ai-level-select"
+            value={aiConfig.cefrLevel || 'B2'}
+            onChange={(e) => handleSaveAiConfig({ cefrLevel: e.target.value })}
+            className="nw-select w-full"
+          >
+            <option value="B1">B1 (Intermediate)</option>
+            <option value="B2">B2 (Upper-Intermediate)</option>
+            <option value="C1">C1 (Advanced)</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            disabled={aiTesting || aiConfig.mode === 'off'}
+            onClick={handleTestAi}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-800 hover:bg-stone-50 disabled:opacity-50"
+          >
+            {aiTesting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-700" aria-hidden="true" />
+            ) : (
+              <PlugZap className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+            )}
+            <span>{aiTesting ? t.aiTesting : t.aiTestBtn}</span>
+          </button>
+          {aiSavedNotice && (
+            <span className="text-xs font-medium text-emerald-700">
+              {t.aiSavedNotice}
+            </span>
+          )}
+        </div>
+
+        {aiTestResult && (
+          <div
+            role={aiTestResult.ok ? 'status' : 'alert'}
+            className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+              aiTestResult.ok
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                : 'border-rose-200 bg-rose-50 text-rose-800'
+            }`}
+          >
+            {aiTestResult.ok ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+            ) : (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>{aiTestResult.message}</span>
+          </div>
+        )}
+      </section>
+
+      {/* D1 Hot-Sync Storage Card */}
+      <section className="space-y-4 rounded-2xl border border-stone-200 bg-white p-6 shadow-xs dark:border-stone-700 dark:bg-stone-900">
+        <div className="flex items-center gap-2">
+          <Database className="h-4 w-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+          <h2 className="nw-headword text-sm font-bold text-stone-900 dark:text-stone-100">
+            {t.syncBackendTitle}
+          </h2>
+        </div>
+        <p className="text-xs text-stone-600 dark:text-stone-400">{t.syncBackendHint}</p>
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="sync-backend-select"
+            className="block text-sm font-semibold text-stone-800 dark:text-stone-200"
+          >
+            {t.syncBackendLabel}
+          </label>
+          <select
+            id="sync-backend-select"
+            value={syncBackend}
+            onChange={(e) => handleChangeSyncBackend(e.target.value)}
+            className="nw-select w-full"
+          >
+            <option value="gas">{t.syncBackendGas}</option>
+            <option value="d1">{t.syncBackendD1}</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            disabled={migrating || !(urlInput || apiUrl)}
+            onClick={handleMigrateToD1}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200"
+          >
+            {migrating ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Database className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>{migrating ? t.syncMigrating : t.syncMigrateBtn}</span>
+          </button>
+        </div>
+
+        {migrateStatus && (
+          <div
+            role={migrateStatus.ok ? 'status' : 'alert'}
+            className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+              migrateStatus.ok
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                : 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
+            }`}
+          >
+            {migrateStatus.ok ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+            ) : (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>{migrateStatus.message}</span>
+          </div>
+        )}
+      </section>
 
       {/* Google Account Status Card */}
       {authSession?.email && (

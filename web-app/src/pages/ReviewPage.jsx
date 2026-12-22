@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { m } from 'motion/react';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, PenLine } from 'lucide-react';
+import ClozePassagePractice from '../components/ClozePassagePractice';
 import Flashcard from '../components/Flashcard';
+import MiniDrillModal from '../components/MiniDrillModal';
+import NuanceComparisonModal from '../components/NuanceComparisonModal';
 import QuickEditWordModal from '../components/QuickEditWordModal';
 import ReviewControls from '../components/ReviewControls';
+import SentenceProductionPractice from '../components/SentenceProductionPractice';
 import WordFillPractice from '../components/WordFillPractice';
 import ReviewToolbar from '../components/review/ReviewToolbar';
 import ReviewProgress from '../components/review/ReviewProgress';
@@ -21,6 +25,7 @@ import {
   flushReviewOutbox,
   getCachedDueWords,
   getPendingReviewOutbox,
+  getStats,
   getWords,
   getWordsCacheMeta,
   isRetryableSyncError,
@@ -36,16 +41,27 @@ import { RATING, calculateSM2, isWordDue } from '../utils/sm2';
 import { getTranslations } from '../utils/i18n';
 import { fetchPhonetic } from '../utils/phonetics';
 import { speakWord, stopSpeaking } from '../utils/speech';
+import { selectPassageWords } from '../utils/clozePassage';
 import {
   SPELLING_MODES,
   STUDY_MODES,
   getFillableIndices,
+  getRecallFirst,
   getSpellingMode,
   getStudyMode,
   pickRandomBlankIndices,
+  setRecallFirst as saveRecallFirst,
   setSpellingMode as saveSpellingMode,
   setStudyMode as saveStudyMode,
 } from '../utils/wordFill';
+
+function parseHashFilter() {
+  const hash = String(window.location.hash || '');
+  const qIdx = hash.indexOf('?');
+  if (qIdx === -1) return '';
+  const params = new URLSearchParams(hash.slice(qIdx + 1));
+  return params.get('filter') || '';
+}
 
 export default function ReviewPage({
   apiUrl,
@@ -58,6 +74,14 @@ export default function ReviewPage({
   const [dueOnly, setDueOnly] = useState(true);
   const [studyMode, setStudyModeState] = useState(() => getStudyMode());
   const [spellingMode, setSpellingModeState] = useState(() => getSpellingMode());
+  const [recallFirst, setRecallFirstState] = useState(() => getRecallFirst());
+  const [specialFilter, setSpecialFilter] = useState(() => parseHashFilter()); // '' | 'leech' | 'cluster'
+  const [leechIds, setLeechIds] = useState([]);
+  const [sessionWeakWords, setSessionWeakWords] = useState([]);
+  const [wrapUpWords, setWrapUpWords] = useState(null);
+  const [sentenceProdCard, setSentenceProdCard] = useState(null);
+  const [nuanceCard, setNuanceCard] = useState(null);
+  const [practiceHintsMeta, setPracticeHintsMeta] = useState({ hintsUsed: 0, gaveUp: false });
   const spellingEnabled = spellingMode !== SPELLING_MODES.OFF;
   const [queue, setQueue] = useState([]);
   const [totalInitial, setTotalInitial] = useState(0);
@@ -76,6 +100,7 @@ export default function ReviewPage({
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [undoEntry, setUndoEntry] = useState(null);
   const [quickEditOpen, setQuickEditOpen] = useState(false);
+  const [quickDrillOpen, setQuickDrillOpen] = useState(false);
 
   const undoTimerRef = useRef(null);
   const pendingUndoRef = useRef(null);
@@ -93,6 +118,20 @@ export default function ReviewPage({
     setStage('front');
     setBlankIndices([]);
     setPracticePassed(false);
+    setPracticeHintsMeta({ hintsUsed: 0, gaveUp: false });
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const f = parseHashFilter();
+      setSpecialFilter(f);
+      if (f) {
+        setWrapUpWords(null);
+        setSentenceProdCard(null);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
   const syncExtensionDueWords = useCallback(
@@ -130,24 +169,51 @@ export default function ReviewPage({
       setRequeuedWord('');
 
       try {
-        const words = await getWords({
-          lang: currentLang,
-          dueOnly: targetDueOnly,
-          forceRefresh,
-          onRevalidated: (freshWords) => {
-            const meta = getWordsCacheMeta({ lang: currentLang });
-            setLastSyncedAt(meta?.updatedAt || Date.now());
-            // Only replace the active queue if user has not started answering cards yet
-            if (reviewedCountRef.current === 0) {
-              setQueue(freshWords);
-              setTotalInitial(freshWords.length);
-            }
-            syncExtensionDueWords();
-          },
-        });
-        setQueue(words);
-        setTotalInitial(words.length);
+        const shouldFetchAll = !targetDueOnly || Boolean(specialFilter);
+        const [words, remoteStats] = await Promise.all([
+          getWords({
+            lang: currentLang,
+            dueOnly: shouldFetchAll ? false : true,
+            forceRefresh,
+            onRevalidated: (freshWords) => {
+              const meta = getWordsCacheMeta({ lang: currentLang });
+              setLastSyncedAt(meta?.updatedAt || Date.now());
+              // Only replace the active queue if user has not started answering cards yet
+              if (reviewedCountRef.current === 0 && !specialFilter) {
+                setQueue(freshWords);
+                setTotalInitial(freshWords.length);
+              }
+              syncExtensionDueWords();
+            },
+          }),
+          getStats({ lang: currentLang, days: 90 }).catch(() => null),
+        ]);
+
+        const fetchedLeechIds = Array.isArray(remoteStats?.leeches)
+          ? remoteStats.leeches.map((entry) => entry.wordId).filter(Boolean)
+          : [];
+        setLeechIds(fetchedLeechIds);
+
+        let finalQueue = words;
+        if (specialFilter === 'leech') {
+          const idSet = new Set(fetchedLeechIds);
+          finalQueue = words.filter((w) => idSet.has(w.id));
+        } else if (specialFilter === 'cluster') {
+          try {
+            const raw = sessionStorage.getItem('NOTE_WORD_CLUSTER_FILTER');
+            const parsed = raw ? JSON.parse(raw) : [];
+            const idSet = new Set(Array.isArray(parsed) ? parsed : []);
+            finalQueue = words.filter((w) => idSet.has(w.id));
+          } catch {
+            finalQueue = words;
+          }
+        }
+
+        setQueue(finalQueue);
+        setTotalInitial(finalQueue.length);
         setReviewedCount(0);
+        setSessionWeakWords([]);
+        setWrapUpWords(null);
         const meta = getWordsCacheMeta({ lang: currentLang });
         setLastSyncedAt(meta?.updatedAt || Date.now());
         syncExtensionDueWords();
@@ -158,7 +224,7 @@ export default function ReviewPage({
         setLoading(false);
       }
     },
-    [apiUrl, currentLang, dueOnly, resetCardPractice, syncExtensionDueWords]
+    [apiUrl, currentLang, dueOnly, specialFilter, resetCardPractice, syncExtensionDueWords]
   );
 
   useEffect(() => {
@@ -435,7 +501,54 @@ export default function ReviewPage({
   const handleChangeStudyMode = useCallback((nextMode) => {
     const saved = saveStudyMode(nextMode);
     setStudyModeState(saved);
+    setWrapUpWords(null);
+    setSentenceProdCard(null);
   }, []);
+
+  const handleChangeRecallFirst = useCallback((enabled) => {
+    const saved = saveRecallFirst(enabled);
+    setRecallFirstState(saved);
+  }, []);
+
+  const handleSavePassageResults = useCallback(
+    async (results) => {
+      if (!Array.isArray(results) || results.length === 0) {
+        setWrapUpWords(null);
+        return;
+      }
+      const byId = new Map(queue.map((c) => [c.id, c]));
+      if (Array.isArray(wrapUpWords)) {
+        for (const w of wrapUpWords) byId.set(w.id, w);
+      }
+      const touchedIds = new Set();
+      for (const r of results) {
+        const card = byId.get(r.wordId);
+        if (!card) continue;
+        const quality = r.quality || RATING.GOOD;
+        const sm2Result = calculateSM2(card, quality);
+        const sm2Patch = {
+          repetition: sm2Result.repetition,
+          interval: sm2Result.interval,
+          easeFactor: sm2Result.easeFactor,
+          nextReviewDate: sm2Result.nextReviewDate,
+          lastReviewedAt: sm2Result.lastReviewedAt,
+        };
+        patchCachedWord({ id: card.id, patch: sm2Patch, lang: currentLang });
+        commitReviewSync({ card, sm2Result, quality, lang: currentLang });
+        touchedIds.add(card.id);
+      }
+      syncExtensionDueWords();
+      if (wrapUpWords) {
+        setWrapUpWords(null);
+        setSessionWeakWords([]);
+      } else {
+        setQueue((prev) => prev.filter((c) => !touchedIds.has(c.id)));
+        setReviewedCount((prev) => prev + touchedIds.size);
+        setStudyModeState(saveStudyMode(STUDY_MODES.STANDARD));
+      }
+    },
+    [queue, wrapUpWords, currentLang, commitReviewSync, syncExtensionDueWords]
+  );
 
   const handleQuickEditSave = useCallback(
     async ({ id, word, meaning, context, partOfSpeech, phonetic }) => {
@@ -525,13 +638,44 @@ export default function ReviewPage({
     resetCardPractice();
   }, [currentCard, resetCardPractice]);
 
-  const handlePracticeSuccess = useCallback(() => {
-    if (currentCard?.word) {
-      speakWord(currentCard.word, currentLang);
+  const handlePracticeSuccess = useCallback(
+    (meta = { hintsUsed: 0, gaveUp: false }) => {
+      if (currentCard?.word && !meta?.spoken) {
+        speakWord(currentCard.word, currentLang);
+      }
+      setPracticeHintsMeta(meta || { hintsUsed: 0, gaveUp: false });
+      setPracticePassed(true);
+      setStage('rate');
+    },
+    [currentCard, currentLang]
+  );
+
+  // Recall-First: auto-enter practice stage on arriving at a new card
+  useEffect(() => {
+    if (
+      !recallFirst ||
+      !spellingEnabled ||
+      studyMode === STUDY_MODES.PASSAGE ||
+      stage !== 'front' ||
+      !currentCard ||
+      practicePassed ||
+      wrapUpWords ||
+      sentenceProdCard
+    ) {
+      return;
     }
-    setPracticePassed(true);
-    setStage('rate');
-  }, [currentCard, currentLang]);
+    startPractice();
+  }, [
+    recallFirst,
+    spellingEnabled,
+    studyMode,
+    stage,
+    currentCard,
+    practicePassed,
+    wrapUpWords,
+    sentenceProdCard,
+    startPractice,
+  ]);
 
   const handleBackToCard = useCallback(() => {
     setStage('back');
@@ -607,10 +751,19 @@ export default function ReviewPage({
       resetCardPractice();
       setReviewedCount((prev) => prev + 1);
 
+      if (quality === RATING.AGAIN || quality === RATING.HARD) {
+        setSessionWeakWords((prev) =>
+          prev.some((w) => w.id === currentCard.id)
+            ? prev
+            : [...prev, updatedCard]
+        );
+      }
+
       if (quality === RATING.AGAIN) {
         setQueue((prev) => {
           const rest = prev.slice(1);
-          return [...rest, updatedCard];
+          const insertAt = Math.min(rest.length, 3);
+          return [...rest.slice(0, insertAt), updatedCard, ...rest.slice(insertAt)];
         });
         setRequeuedWord(currentCard.word);
       } else {
@@ -650,7 +803,7 @@ export default function ReviewPage({
     stage,
     studyMode,
     isActive,
-    disabled: quickEditOpen,
+    disabled: quickEditOpen || quickDrillOpen,
     canUndo: Boolean(undoEntry),
     onFlip: handleFlip,
     onStartPractice: startPractice,
@@ -674,20 +827,47 @@ export default function ReviewPage({
         dueOnly={dueOnly}
         studyMode={studyMode}
         spellingMode={spellingMode}
+        recallFirst={recallFirst}
         lastSyncedAt={lastSyncedAt}
         loading={loading}
         apiUrl={apiUrl}
+        canQuickDrill={queue.length > 0}
+        onOpenQuickDrill={() => {
+          flushPendingUndo();
+          setQuickDrillOpen(true);
+        }}
         onChangeDueOnly={(val) => {
           flushPendingUndo();
           setDueOnly(val);
         }}
         onChangeStudyMode={handleChangeStudyMode}
         onChangeSpellingMode={handleChangeSpellingMode}
+        onChangeRecallFirst={handleChangeRecallFirst}
         onReload={() => {
           flushPendingUndo();
           loadCards(dueOnly, { forceRefresh: true });
         }}
       />
+
+      {specialFilter && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-950">
+          <span>
+            {specialFilter === 'leech'
+              ? t.leechFilterBanner(queue.length)
+              : t.clusterFilterBanner(queue.length)}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setSpecialFilter('');
+              window.location.hash = '#/review';
+            }}
+            className="cursor-pointer rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs font-semibold text-stone-800 hover:bg-stone-50"
+          >
+            {t.exitSpecialFilterBtn}
+          </button>
+        </div>
+      )}
 
       {apiUrl && !loading && totalInitial > 0 && (
         <ReviewProgress
@@ -720,6 +900,39 @@ export default function ReviewPage({
           t={t}
           onRetry={() => loadCards(dueOnly, { forceRefresh: true })}
         />
+      ) : wrapUpWords ? (
+        <ClozePassagePractice
+          words={wrapUpWords}
+          lang={currentLang}
+          uiLang={uiLang}
+          onSaveResults={handleSavePassageResults}
+          onBack={() => setWrapUpWords(null)}
+        />
+      ) : sentenceProdCard ? (
+        <SentenceProductionPractice
+          targetWords={[sentenceProdCard]}
+          lang={currentLang}
+          uiLang={uiLang}
+          onSaved={(updated) => {
+            if (!updated?.id) return;
+            setQueue((prev) =>
+              prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c))
+            );
+          }}
+          onBack={() => setSentenceProdCard(null)}
+        />
+      ) : studyMode === STUDY_MODES.PASSAGE && queue.length > 0 ? (
+        <ClozePassagePractice
+          words={selectPassageWords(queue, {
+            count: 5,
+            prioritizeLeeches: true,
+            leechIds,
+          })}
+          lang={currentLang}
+          uiLang={uiLang}
+          onSaveResults={handleSavePassageResults}
+          onBack={() => handleChangeStudyMode(STUDY_MODES.STANDARD)}
+        />
       ) : currentCard ? (
         <m.div
           key={`${currentCard.id}:${stage === 'practice' ? 'practice' : 'card'}`}
@@ -750,6 +963,7 @@ export default function ReviewPage({
                 uiLang={uiLang}
                 studyMode={studyMode}
                 onQuickEdit={() => setQuickEditOpen(true)}
+                onCompareNuance={(c) => setNuanceCard(c)}
               />
               {stage === 'rate' && practicePassed && (
                 <m.div
@@ -757,16 +971,18 @@ export default function ReviewPage({
                   initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                  className="flex items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800"
+                  className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800"
                 >
                   <CheckCircle2
                     className="h-4 w-4 shrink-0 text-emerald-600"
                     aria-hidden="true"
                   />
                   <span>
-                    {currentWrongAttempts > 0
-                      ? t.practicePassedWithRetries(currentWrongAttempts)
-                      : t.practicePassed}
+                    {practiceHintsMeta.hintsUsed > 0
+                      ? t.suggestedHardNotice
+                      : currentWrongAttempts > 0
+                        ? t.practicePassedWithRetries(currentWrongAttempts)
+                        : t.practicePassed}
                   </span>
                 </m.div>
               )}
@@ -778,8 +994,25 @@ export default function ReviewPage({
                 onStartPractice={startPractice}
                 onSkipToRate={handleSkipToRate}
                 onRate={handleRate}
+                suggestedQuality={
+                  stage === 'rate' && practiceHintsMeta.hintsUsed > 0
+                    ? RATING.HARD
+                    : null
+                }
                 uiLang={uiLang}
               />
+              {isFlipped && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setSentenceProdCard(currentCard)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                  >
+                    <PenLine className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                    <span>{t.sentenceProdBtn}</span>
+                  </button>
+                </div>
+              )}
             </>
           )}
         </m.div>
@@ -787,11 +1020,21 @@ export default function ReviewPage({
         <ReviewDoneState
           totalInitial={totalInitial}
           dueOnly={dueOnly}
+          weakCount={sessionWeakWords.length}
+          onStartWrapUp={() => setWrapUpWords(sessionWeakWords.slice(0, 6))}
           t={t}
           onReviewAll={() => setDueOnly(false)}
           onCheckAgain={() => loadCards(dueOnly, { forceRefresh: true })}
         />
       )}
+
+      <NuanceComparisonModal
+        open={Boolean(nuanceCard)}
+        words={nuanceCard ? [nuanceCard] : []}
+        lang={currentLang}
+        uiLang={uiLang}
+        onClose={() => setNuanceCard(null)}
+      />
 
       <QuickEditWordModal
         card={currentCard}
@@ -800,6 +1043,15 @@ export default function ReviewPage({
         onSave={handleQuickEditSave}
         t={t}
         listT={listT}
+      />
+
+      <MiniDrillModal
+        open={quickDrillOpen}
+        words={queue}
+        lang={currentLang}
+        uiLang={uiLang}
+        onSaveResults={handleSavePassageResults}
+        onClose={() => setQuickDrillOpen(false)}
       />
     </div>
   );

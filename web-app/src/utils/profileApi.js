@@ -43,28 +43,35 @@ export async function fetchUserProfile({ idToken, profileToken } = {}) {
 }
 
 export async function saveUserProfile({
-  gasUrl,
+  gasUrl = '',
   defaultLang = 'English',
   uiLang = 'vi',
+  syncBackend,
   idToken,
   profileToken,
 } = {}) {
   const bearer = pickBearerToken({ profileToken, idToken });
   const cleanGasUrl = String(gasUrl || '').trim();
-  if (!bearer || !cleanGasUrl) return null;
+  const isD1 = syncBackend === 'd1';
+  if (!bearer || (!cleanGasUrl && !isD1)) return null;
 
   try {
+    const body = {
+      defaultLang,
+      uiLang,
+    };
+    if (cleanGasUrl) body.gasUrl = cleanGasUrl;
+    if (syncBackend === 'gas' || syncBackend === 'd1') {
+      body.syncBackend = syncBackend;
+    }
+
     const response = await fetch(PROFILE_ENDPOINT, {
       method: 'PUT',
       headers: {
         Authorization: `Bearer ${bearer}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        gasUrl: cleanGasUrl,
-        defaultLang,
-        uiLang,
-      }),
+      body: JSON.stringify(body),
     });
     if (!response.ok) {
       return null;

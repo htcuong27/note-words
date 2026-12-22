@@ -20,10 +20,21 @@ note-word/
     └── src-tauri/
 ```
 
-1. **`extension/`**: Bôi đen từ tiếng Anh trên bất kỳ trang web nào để lưu nhanh từ vựng kèm câu ngữ cảnh (context), URL nguồn và tự động dịch nghĩa.
-2. **`backend-gas/`**: Triển khai dưới dạng Web App trên Google Apps Script gắn với Google Sheet cá nhân (mặc định lưu vào tab `English`, hỗ trợ mở rộng đa ngôn ngữ).
-3. **`web-app/`**: Ứng dụng SPA giúp ôn tập từ đến hạn bằng Flashcard theo thuật toán **SM-2** và quản lý/chỉnh sửa danh sách từ đã lưu.
-4. **`macos-app/`**: Ứng dụng desktop native cho macOS dùng **Rust + Tauri v2** với cơ sở dữ liệu **SQLite cục bộ** (tìm kiếm & khởi động tức thì, hoạt động offline), thanh Menu Bar hiển thị số từ đến hạn, phím tắt toàn hệ thống `⌘⇧N` để thêm từ nhanh, phát âm native (`afplay` + macOS `say`) và đồng bộ 2 chiều với Google Sheets (GAS).
+1. **`extension/`**: Bôi đen từ tiếng Anh trên bất kỳ trang web nào để lưu nhanh từ vựng kèm câu ngữ cảnh (context), URL nguồn và tự động dịch nghĩa. Hỗ trợ **Web Highlighter** (opt-in, `CSS.highlights` + Shadow DOM Mini Recall Popover) và **Mini Cloze Drill 5 từ** ngay trong popup.
+2. **`backend-gas/`**: Triển khai dưới dạng Web App trên Google Apps Script gắn với Google Sheet cá nhân (mặc định lưu vào tab `English`, hỗ trợ mở rộng đa ngôn ngữ). Tự động tổng hợp **Leech Radar** từ sheet `_ReviewLogs` (giữ nguyên schema 17 cột) và hỗ trợ lịch ôn SM-2 `standard` / `gentle`.
+3. **`web-app/`**: Ứng dụng SPA giúp ôn tập từ đến hạn bằng Flashcard **SM-2** (`standard` / `gentle`), **Recall-First**, **Đoạn văn điền từ (Cloze Passage)** + **Vòng chốt sổ cuối buổi**, gợi ý **chừa ≥ 2 ký tự ẩn** (kèm gợi ý Tầng 2: TTS `0.7×`, IPA, đồng nghĩa), **Nhóm từ đồng nghĩa & So sánh sắc thái (Nuance Quiz)**, **Tự đặt câu (Sentence Production)**, **Collocations**, **Leech Radar** và **Hybrid AI** (0 đồng mặc định; tùy chọn BYOK Gemini Key hoặc Cloudflare Pages Function `/api/ai`).
+4. **`macos-app/`**: Ứng dụng desktop native cho macOS dùng **Rust + Tauri v2** với cơ sở dữ liệu **SQLite cục bộ** (tìm kiếm & khởi động tức thì, hoạt động offline), thanh Menu Bar hiển thị số từ đến hạn, phím tắt toàn hệ thống `⌘⇧N` để thêm từ nhanh, phát âm native (`afplay` + macOS `say`), đồng bộ 2 chiều với Google Sheets (GAS), và tương thích đầy đủ các tính năng chống quên: **Leave-2-Hidden**, **Recall-First**, **Cloze Passage**, **Nhóm đồng nghĩa**, **Leech Radar** và **SM-2 `standard` / `gentle`**.
+
+---
+
+## Tính năng Ghi nhớ Chủ động (Active Recall Upgrade)
+
+- **Gợi ý "Chừa ≥ 2 ký tự ẩn" (Leave-2-Hidden):** Khóa nút gợi ý chữ khi còn tối thiểu 2 ký tự ẩn (từ ≥ 4 ký tự điền được) hoặc 1 ký tự (từ 2–3 ký tự), sau đó chuyển sang gợi ý Tầng 2 (phát âm chậm `0.7×`, IPA, từ đồng nghĩa).
+- **Recall-First & Chốt sổ cuối buổi:** Kiểm tra điền từ trước khi lật mặt Flashcard; từ bấm `Again` được đưa lại vào hàng đợi (+3 thẻ) và cuối buổi mời ôn bằng **Đoạn văn điền từ (Cloze Passage)**.
+- **Nhóm từ đồng nghĩa, Sắc thái & Collocations (0 đồng mặc định):** Tự động gom cụm từ bằng Datamuse (`rel_syn`, `ml`, `rel_jjb`, `rel_jja`, `rel_trg`) + trùng nghĩa tiếng Việt (Union-Find), kèm modal so sánh sắc thái (Free Dictionary API hoặc AI) và trắc nghiệm `Nuance Quiz`.
+- **Leech Radar (Từ hay quên):** Phát hiện từ cứng đầu từ `_ReviewLogs` (GAS) / `review_logs` (SQLite) mà không cần thêm cột Google Sheet, kèm lọc nhanh và nút **Giải cứu ngay**.
+- **Hybrid AI tùy chọn (`/api/ai` + `0002_ai_cache.sql`):** Mặc định chạy 0 đồng hoàn toàn; hỗ trợ nâng cấp với Gemini API Key cá nhân (BYOK) hoặc Cloudflare Pages Function `/api/ai` (D1 cache + giới hạn lượt/ngày) cho Cloze Passage, So sánh sắc thái và chấm câu tự đặt.
+- **Lịch ôn SM-2 Êm dịu (`gentle`) / Tiêu chuẩn (`standard`):** Tùy chọn bước đệm đầu nhẹ hơn (rep 0: `1/1/3d`, rep 1: `2/3/6d`, rep 2: `4/6/10d`) để giảm rơi rụng từ mới.
 
 ---
 

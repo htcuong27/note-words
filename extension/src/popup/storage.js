@@ -24,6 +24,9 @@ export async function loadSyncSettings() {
       'UI_LANG_UPDATED_AT',
       'DISABLED_DOMAINS',
       'PAUSED_UNTIL',
+      'WEB_HIGHLIGHT_ENABLED',
+      'WEB_HIGHLIGHT_SCOPE',
+      'SYNC_BACKEND',
     ]);
   }
   let disabledDomains = [];
@@ -43,6 +46,9 @@ export async function loadSyncSettings() {
     UI_LANG_UPDATED_AT: Number(localStorage.getItem('UI_LANG_UPDATED_AT')) || 0,
     DISABLED_DOMAINS: disabledDomains,
     PAUSED_UNTIL: Number(localStorage.getItem('PAUSED_UNTIL')) || 0,
+    WEB_HIGHLIGHT_ENABLED: localStorage.getItem('WEB_HIGHLIGHT_ENABLED') === 'true',
+    WEB_HIGHLIGHT_SCOPE: localStorage.getItem('WEB_HIGHLIGHT_SCOPE') || 'due_only',
+    SYNC_BACKEND: localStorage.getItem('SYNC_BACKEND') === 'd1' ? 'd1' : 'gas',
   };
 }
 
@@ -73,6 +79,24 @@ export async function saveSyncSettings(values) {
     }
     if (values.PAUSED_UNTIL !== undefined) {
       localStorage.setItem('PAUSED_UNTIL', String(values.PAUSED_UNTIL));
+    }
+    if (values.WEB_HIGHLIGHT_ENABLED !== undefined) {
+      localStorage.setItem(
+        'WEB_HIGHLIGHT_ENABLED',
+        String(Boolean(values.WEB_HIGHLIGHT_ENABLED))
+      );
+    }
+    if (values.WEB_HIGHLIGHT_SCOPE !== undefined) {
+      localStorage.setItem(
+        'WEB_HIGHLIGHT_SCOPE',
+        String(values.WEB_HIGHLIGHT_SCOPE)
+      );
+    }
+    if (values.SYNC_BACKEND !== undefined) {
+      localStorage.setItem(
+        'SYNC_BACKEND',
+        values.SYNC_BACKEND === 'd1' ? 'd1' : 'gas'
+      );
     }
   }
 }
@@ -210,15 +234,16 @@ export async function signOutGoogleExtension() {
 }
 
 export async function saveUserProfileCloud({
-  gasUrl,
+  gasUrl = '',
   defaultLang = DEFAULT_SHEET_LANG,
   uiLang = 'vi',
+  syncBackend = 'gas',
 }) {
   if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
     try {
       return await chrome.runtime.sendMessage({
         type: 'SAVE_USER_PROFILE',
-        payload: { gasUrl, defaultLang, uiLang },
+        payload: { gasUrl, defaultLang, uiLang, syncBackend },
       });
     } catch {
       return { ok: false };

@@ -50,6 +50,35 @@ export const REVIEW_OPTIONS = [
   },
 ];
 
+export const SM2_MODE_STORAGE_KEY = 'NOTE_WORD_SM2_MODE';
+
+export const SM2_MODES = {
+  STANDARD: 'standard',
+  GENTLE: 'gentle',
+};
+
+export function getSm2Mode() {
+  try {
+    const stored = localStorage.getItem(SM2_MODE_STORAGE_KEY);
+    if (stored === SM2_MODES.GENTLE || stored === SM2_MODES.STANDARD) {
+      return stored;
+    }
+    return SM2_MODES.STANDARD;
+  } catch {
+    return SM2_MODES.STANDARD;
+  }
+}
+
+export function setSm2Mode(mode) {
+  const valid = mode === SM2_MODES.GENTLE ? SM2_MODES.GENTLE : SM2_MODES.STANDARD;
+  try {
+    localStorage.setItem(SM2_MODE_STORAGE_KEY, valid);
+  } catch {
+    // Ignore storage errors
+  }
+  return valid;
+}
+
 const DEFAULT_EASE_FACTOR = 2.5;
 const MIN_EASE_FACTOR = 1.3;
 const HARD_INTERVAL_MULTIPLIER = 1.2;
@@ -100,17 +129,45 @@ function computeNextEaseFactor(easeFactor, q) {
   return Math.round(next * 100) / 100;
 }
 
-function computePassingInterval(repetition, previousInterval, nextEaseFactor, q) {
-  if (repetition === 0) {
-    if (q >= RATING.EASY) return 4;
-    if (q >= RATING.GOOD) return 2;
-    return 1;
-  }
+function computePassingInterval(
+  repetition,
+  previousInterval,
+  nextEaseFactor,
+  q,
+  mode = SM2_MODES.STANDARD
+) {
+  const isGentle = mode === SM2_MODES.GENTLE;
 
-  if (repetition === 1 && previousInterval <= 2) {
-    if (q >= RATING.EASY) return 8;
-    if (q >= RATING.GOOD) return 6;
-    return 4;
+  if (isGentle) {
+    if (repetition === 0) {
+      if (q >= RATING.EASY) return 3;
+      if (q >= RATING.GOOD) return 1;
+      return 1;
+    }
+
+    if (repetition === 1 && previousInterval <= 3) {
+      if (q >= RATING.EASY) return 6;
+      if (q >= RATING.GOOD) return 3;
+      return 2;
+    }
+
+    if (repetition === 2 && previousInterval <= 6) {
+      if (q >= RATING.EASY) return 10;
+      if (q >= RATING.GOOD) return 6;
+      return 4;
+    }
+  } else {
+    if (repetition === 0) {
+      if (q >= RATING.EASY) return 4;
+      if (q >= RATING.GOOD) return 2;
+      return 1;
+    }
+
+    if (repetition === 1 && previousInterval <= 2) {
+      if (q >= RATING.EASY) return 8;
+      if (q >= RATING.GOOD) return 6;
+      return 4;
+    }
   }
 
   const safeInterval = Math.max(1, previousInterval);
@@ -135,7 +192,7 @@ function computePassingInterval(repetition, previousInterval, nextEaseFactor, q)
 /**
  * Calculate the next SM-2 state for a card given a quality score from RATING (1, 3, 4, or 5).
  */
-export function calculateSM2(card, quality, now = new Date()) {
+export function calculateSM2(card, quality, now = new Date(), mode = getSm2Mode()) {
   const q = normalizeQuality(quality);
   let repetition = Math.max(0, Math.floor(Number(card?.repetition) || 0));
   const previousInterval = Math.max(0, Math.round(Number(card?.interval) || 0));
@@ -148,7 +205,7 @@ export function calculateSM2(card, quality, now = new Date()) {
     interval = 1;
   } else {
     easeFactor = computeNextEaseFactor(easeFactor, q);
-    interval = computePassingInterval(repetition, previousInterval, easeFactor, q);
+    interval = computePassingInterval(repetition, previousInterval, easeFactor, q, mode);
     repetition += 1;
   }
 
@@ -168,10 +225,10 @@ export function calculateSM2(card, quality, now = new Date()) {
 /**
  * Preview interval labels (localized) for each of the 4 review options.
  */
-export function previewNextIntervals(card, uiLang = 'vi', now = new Date()) {
+export function previewNextIntervals(card, uiLang = 'vi', now = new Date(), mode = getSm2Mode()) {
   const previews = {};
   for (const opt of REVIEW_OPTIONS) {
-    const result = calculateSM2(card, opt.quality, now);
+    const result = calculateSM2(card, opt.quality, now, mode);
     previews[opt.quality] = formatIntervalLabel(result.interval, uiLang);
   }
   return previews;

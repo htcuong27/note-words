@@ -19,9 +19,11 @@ import {
   Search,
   Settings,
   X,
+  Zap,
 } from 'lucide-react';
 import { formatCacheTime } from '../i18n';
 import VirtualDueWordList from './VirtualDueWordList';
+import MiniDrillModal from './MiniDrillModal';
 
 export default function DueWordsView({
   loaded,
@@ -72,6 +74,7 @@ export default function DueWordsView({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState('all'); // 'all' | 'new' | 'review'
+  const [showMiniDrill, setShowMiniDrill] = useState(false);
   const [showQuickAdd, setShowQuickAdd] = useState(false);
   const [quickWord, setQuickWord] = useState('');
   const [quickMeaning, setQuickMeaning] = useState('');
@@ -297,8 +300,33 @@ export default function DueWordsView({
         </form>
       )}
 
+      {/* Quick 5-word Mini Cloze Drill trigger */}
+      {isReady && dueWords.length > 0 && !showMiniDrill && (
+        <button
+          type="button"
+          onClick={() => setShowMiniDrill(true)}
+          className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs font-semibold text-blue-800 transition-colors hover:bg-blue-100/70 focus-visible:outline-2 focus-visible:outline-blue-700"
+        >
+          <Zap className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+          <span>{t.miniDrillBtn}</span>
+        </button>
+      )}
+
+      {/* Mini Cloze Drill Modal (inline) */}
+      {isReady && showMiniDrill && (
+        <MiniDrillModal
+          dueWords={dueWords}
+          sheetLang={sheetLang}
+          uiLang={uiLang}
+          speechAvailable={speechAvailable}
+          t={t}
+          onRateWord={onRateWord}
+          onClose={() => setShowMiniDrill(false)}
+        />
+      )}
+
       {/* Search & Filter Bar */}
-      {isReady && dueWords.length > 0 && (
+      {isReady && dueWords.length > 0 && !showMiniDrill && (
         <div className="space-y-1.5">
           <div className="relative">
             <Search
@@ -612,7 +640,7 @@ export default function DueWordsView({
             {t.resetFilter}
           </button>
         </div>
-      ) : (
+      ) : !showMiniDrill ? (
         <VirtualDueWordList
           words={filteredWords}
           showMeanings={showMeanings}
@@ -626,7 +654,7 @@ export default function DueWordsView({
           onSpeak={onSpeak}
           onRate={onRateWord}
         />
-      )}
+      ) : null}
 
       {/* Undo Review Toast (3.5s window) */}
       {undoEntry && (

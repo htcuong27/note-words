@@ -482,9 +482,14 @@ function fetchPartOfSpeech(text, lang) {
 /**
  * Server-side SM-2 calculation fallback (used when UPDATE_REVIEW receives `quality` 0-5).
  * Aligned with web-app/src/utils/sm2.js (RATING: AGAIN=1, HARD=3, GOOD=4, EASY=5).
+ * Supports `sm2Mode`: `'standard'` (default, backward compatible) or `'gentle'`.
  * Uses `clientToday` (YYYY-MM-DD) when provided to avoid server/client timezone drift.
  */
-function calculateSm2(current, quality, clientToday) {
+function calculateSm2(current, quality, clientToday, sm2Mode) {
+  const mode =
+    String(sm2Mode || "standard").trim().toLowerCase() === "gentle"
+      ? "gentle"
+      : "standard";
   const parsedQ = Number(quality);
   const q = isFinite(parsedQ) ? Math.max(0, Math.min(5, Math.round(parsedQ))) : 1;
   let repetition = Math.max(0, Math.floor(Number(current && current.repetition) || 0));
@@ -503,7 +508,13 @@ function calculateSm2(current, quality, clientToday) {
     const delta = 0.1 - (5 - q) * (0.08 + (5 - q) * 0.02);
     easeFactor = Math.round(Math.max(1.3, easeFactor + delta) * 100) / 100;
 
-    if (repetition === 0) {
+    if (mode === "gentle" && repetition === 0) {
+      interval = q >= 5 ? 3 : 1;
+    } else if (mode === "gentle" && repetition === 1) {
+      interval = q >= 5 ? 6 : q >= 4 ? 3 : 2;
+    } else if (mode === "gentle" && repetition === 2) {
+      interval = q >= 5 ? 10 : q >= 4 ? 6 : 4;
+    } else if (repetition === 0) {
       interval = q >= 5 ? 4 : q >= 4 ? 2 : 1;
     } else if (repetition === 1 && previousInterval <= 2) {
       interval = q >= 5 ? 8 : q >= 4 ? 6 : 4;

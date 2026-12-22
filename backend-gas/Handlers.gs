@@ -281,7 +281,7 @@ function handleUpdateReview(lang, payload, userEmail) {
         'Field "quality" must be a finite number between 0 and 5.',
       );
     }
-    const computed = calculateSm2(current, parsedQuality, payload.clientToday);
+    const computed = calculateSm2(current, parsedQuality, payload.clientToday, payload.sm2Mode);
     repetition = computed.repetition;
     interval = computed.interval;
     easeFactor = computed.easeFactor;
@@ -1162,7 +1162,7 @@ function handleBatchSync(lang, payload, userEmail) {
               throw createAuthError("BAD_REQUEST", 'Field "quality" must be a finite number between 0 and 5.');
             }
             const opToday = p.clientToday ? resolveTodayDateString(p.clientToday) : resolvedToday;
-            const computed = calculateSm2(current, parsedQuality, opToday);
+            const computed = calculateSm2(current, parsedQuality, opToday, p.sm2Mode || (payload && payload.sm2Mode));
             repetition = computed.repetition;
             interval = computed.interval;
             easeFactor = computed.easeFactor;
@@ -1534,8 +1534,17 @@ function handleGetStats(lang, payload, userEmail) {
     }
   }
 
-  // Read `_ReviewLogs` if present for accurate heatmap, streaks, and retentionRate
+  const activeWordIds = {};
+  for (let i = 0; i < words.length; i++) {
+    if (words[i] && words[i].id) {
+      activeWordIds[String(words[i].id).trim()] = true;
+    }
+  }
+
+  // Read `_ReviewLogs` if present for accurate heatmap, streaks, retentionRate, and leeches
   const countsByDate = {};
+  const wordReviewStats = {};
+  const recentCutoffStr = addDaysToDateString(todayStr, -13);
   let totalQualityLogs = 0;
   let passedQualityLogs = 0;
   let hasLogs = false;
@@ -1573,10 +1582,64 @@ function handleGetStats(lang, payload, userEmail) {
           if (q >= 3) {
             passedQualityLogs += 1;
           }
+
+          const wordId = String(row[3] || "").trim();
+          if (wordId && activeWordIds[wordId]) {
+            if (!wordReviewStats[wordId]) {
+              wordReviewStats[wordId] = {
+                wordId: wordId,
+                totalReviews: 0,
+                totalLapses: 0,
+                recentLapses14d: 0,
+              };
+            }
+            const stat = wordReviewStats[wordId];
+            stat.totalReviews += 1;
+            if (q < 3) {
+              stat.totalLapses += 1;
+              if (
+                isValidDateOnlyString(logDate) &&
+                logDate >= recentCutoffStr &&
+                logDate <= todayStr
+              ) {
+                stat.recentLapses14d += 1;
+              }
+            }
+          }
         }
       }
     }
   }
+
+  const leeches = [];
+  const wordIds = Object.keys(wordReviewStats);
+  for (let i = 0; i < wordIds.length; i++) {
+    const stat = wordReviewStats[wordIds[i]];
+    const isLeech =
+      stat.recentLapses14d >= 3 ||
+      (stat.totalReviews >= 4 && stat.totalLapses / stat.totalReviews >= 0.45);
+    if (!isLeech) continue;
+    const wordRetention =
+      stat.totalReviews > 0
+        ? Math.round(((stat.totalReviews - stat.totalLapses) / stat.totalReviews) * 1000) / 10
+        : 0;
+    leeches.push({
+      wordId: stat.wordId,
+      totalReviews: stat.totalReviews,
+      totalLapses: stat.totalLapses,
+      recentLapses14d: stat.recentLapses14d,
+      retentionRate: wordRetention,
+    });
+  }
+  leeches.sort(function (a, b) {
+    if (b.recentLapses14d !== a.recentLapses14d) {
+      return b.recentLapses14d - a.recentLapses14d;
+    }
+    if (a.retentionRate !== b.retentionRate) {
+      return a.retentionRate - b.retentionRate;
+    }
+    return b.totalReviews - a.totalReviews;
+  });
 
   // Fall back to `lastReviewedAt` counts when no `_ReviewLogs` entries exist yet
   const effectiveCounts = hasLogs ? countsByDate : lastReviewedCountsByDate;
@@ -1651,6 +1714,7 @@ function handleGetStats(lang, payload, userEmail) {
     heatmap: heatmap,
     forecast: forecast,
     posBreakdown: posBreakdown,
+    leeches: leeches,
   };
 }
 

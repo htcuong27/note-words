@@ -11,6 +11,16 @@ import {
   getAuthSession,
   getValidAuthCredentials,
 } from './auth';
+import {
+  getD1Stats,
+  isD1SyncActive,
+  migrateGasWordsToD1,
+  pullD1Words,
+  pushD1Add,
+  pushD1Delete,
+  pushD1Edit,
+  pushD1Review,
+} from './d1Sync';
 
 export const STORAGE_KEYS = {
   GAS_URL: 'GAS_WEB_APP_URL',
@@ -433,6 +443,10 @@ export async function getWords({
   forceRefresh = false,
   onRevalidated,
 } = {}) {
+  if (!url && isD1SyncActive()) {
+    const words = await pullD1Words({ lang, dueOnly, forceFull: forceRefresh });
+    return words;
+  }
   const baseUrl = requireApiUrl(url);
   const cacheKey = buildCacheKey(baseUrl, lang);
 
@@ -502,12 +516,27 @@ export async function addWord({
   partOfSpeech = '',
   lang = getCurrentLang(),
 }) {
-  const baseUrl = requireApiUrl();
   const cleanedWord = cleanWordText(word);
   if (!cleanedWord) {
     const isEn = getUiLang() === 'en';
     throw new Error(isEn ? 'Word cannot be empty.' : 'Từ vựng không được để trống.');
   }
+
+  if (isD1SyncActive()) {
+    return pushD1Add({
+      lang,
+      word: {
+        word: cleanedWord,
+        meaning: String(meaning || '').trim(),
+        context: String(context || '').trim(),
+        sourceUrl: String(sourceUrl || '').trim(),
+        phonetic: String(phonetic || '').trim(),
+        partOfSpeech: String(partOfSpeech || '').trim(),
+      },
+    });
+  }
+
+  const baseUrl = requireApiUrl();
 
   const json = await postGas(
     {
@@ -553,6 +582,21 @@ export function updateReview({
   url,
   keepalive = false,
 }) {
+  if (!url && isD1SyncActive()) {
+    return pushD1Review({
+      lang,
+      keepalive,
+      payload: {
+        id,
+        repetition,
+        interval,
+        easeFactor,
+        nextReviewDate,
+        lastReviewedAt,
+        quality,
+      },
+    });
+  }
   const baseUrl = requireApiUrl(url);
   const cacheKey = buildCacheKey(baseUrl, lang);
   const lockKey = `${cacheKey}::${id}`;
@@ -804,8 +848,22 @@ export async function editWord({
   partOfSpeech,
   lang = getCurrentLang(),
 }) {
-  const baseUrl = requireApiUrl();
   const cleanedWord = word !== undefined ? cleanWordText(word) : undefined;
+  if (isD1SyncActive()) {
+    return pushD1Edit({
+      lang,
+      payload: {
+        id,
+        word: cleanedWord,
+        meaning,
+        context,
+        sourceUrl,
+        phonetic,
+        partOfSpeech,
+      },
+    });
+  }
+  const baseUrl = requireApiUrl();
   const json = await postGas(
     {
       action: 'EDIT_WORD',
@@ -833,6 +891,9 @@ export async function editWord({
  * Delete a word by id.
  */
 export async function deleteWord({ id, lang = getCurrentLang(), keepalive = false }) {
+  if (isD1SyncActive()) {
+    return pushD1Delete({ id, lang, keepalive });
+  }
   const baseUrl = requireApiUrl();
   const json = await postGas(
     {
@@ -902,6 +963,14 @@ export async function getStats({
   days = 90,
   url,
 } = {}) {
+  if (!url && isD1SyncActive()) {
+    try {
+      return await getD1Stats({ lang, days });
+    } catch (err) {
+      if (err?.code === 'UNAUTHORIZED') throw err;
+      return null;
+    }
+  }
   const baseUrl = requireApiUrl(url);
   try {
     const json = await postGas(
@@ -946,6 +1015,11 @@ export async function batchAddWords({
 
   if (validItems.length === 0) {
     return { addedWords: [], failedCount: 0, usedBatch: false };
+  }
+
+  if (!url && isD1SyncActive()) {
+    const mig = await migrateGasWordsToD1({ words: validItems, lang, onProgress });
+    return { addedWords: mig.addedWords, failedCount: mig.failedCount, usedBatch: true };
   }
 
   const cacheKey = buildCacheKey(baseUrl, lang);

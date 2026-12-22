@@ -66,6 +66,22 @@ pub fn default_reminder_time() -> String {
     "20:00".to_string()
 }
 
+pub fn default_sm2_speed() -> String {
+    "standard".to_string()
+}
+
+pub fn default_ai_mode() -> String {
+    "auto".to_string()
+}
+
+pub fn default_ai_cefr_level() -> String {
+    "B2".to_string()
+}
+
+pub fn default_sync_backend() -> String {
+    "gas".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -89,6 +105,18 @@ pub struct AppConfig {
     pub last_reminder_date: String,
     #[serde(default)]
     pub last_sync_server_time: String,
+    #[serde(default = "default_sm2_speed")]
+    pub sm2_speed: String,
+    #[serde(default = "default_ai_mode")]
+    pub ai_mode: String,
+    #[serde(default = "default_ai_cefr_level")]
+    pub ai_cefr_level: String,
+    #[serde(default)]
+    pub gemini_api_key: String,
+    #[serde(default = "default_sync_backend")]
+    pub sync_backend: String,
+    #[serde(default)]
+    pub d1_sync_cursor: i64,
 }
 
 impl Default for AppConfig {
@@ -107,6 +135,12 @@ impl Default for AppConfig {
             daily_reminder_time: default_reminder_time(),
             last_reminder_date: String::new(),
             last_sync_server_time: String::new(),
+            sm2_speed: default_sm2_speed(),
+            ai_mode: default_ai_mode(),
+            ai_cefr_level: default_ai_cefr_level(),
+            gemini_api_key: String::new(),
+            sync_backend: default_sync_backend(),
+            d1_sync_cursor: 0,
         }
     }
 }
@@ -182,6 +216,28 @@ pub struct AppStateSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LeechWord {
+    pub word_id: String,
+    pub total_reviews: usize,
+    pub total_lapses: usize,
+    pub recent_lapses_14d: usize,
+    pub retention_rate: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WordSynonymsEntry {
+    pub word: String,
+    #[serde(default)]
+    pub synonyms: Vec<String>,
+    #[serde(default)]
+    pub related: Vec<String>,
+    #[serde(default)]
+    pub fetched_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StorageStats {
     pub total_words: usize,
     pub due_words: usize,
@@ -189,6 +245,8 @@ pub struct StorageStats {
     pub pending_ops: usize,
     pub db_path: String,
     pub is_cloud_connected: bool,
+    #[serde(default)]
+    pub leeches: Vec<LeechWord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

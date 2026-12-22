@@ -543,3 +543,52 @@ export function speakContext(
 ) {
   return speakWord(sentence, lang, { rate, onStart, onEnd, onError });
 }
+
+/**
+ * Pronounce a word and resolve when playback finishes or after a safe timeout fallback.
+ * Useful before advancing to the next drill/cloze word so TTS is never clipped.
+ */
+export function speakWordAndWait(
+  text,
+  lang = 'English',
+  { rate = 0.95, timeoutMs = 1800, postDelayMs = 180 } = {}
+) {
+  const cleaned = String(text || '').trim();
+  if (!cleaned || !isSpeechSupported()) {
+    return Promise.resolve(false);
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let delayTimer = null;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(safetyTimer);
+      if (delayTimer) clearTimeout(delayTimer);
+      resolve(ok);
+    };
+
+    const safetyTimer = setTimeout(() => {
+      finish(false);
+    }, Math.max(400, timeoutMs));
+
+    const started = speakWord(cleaned, lang, {
+      rate,
+      onEnd: () => {
+        if (postDelayMs > 0) {
+          delayTimer = setTimeout(() => finish(true), postDelayMs);
+        } else {
+          finish(true);
+        }
+      },
+      onError: () => {
+        finish(false);
+      },
+    });
+
+    if (!started) {
+      finish(false);
+    }
+  });
+}
