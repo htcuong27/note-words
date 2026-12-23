@@ -53,6 +53,11 @@ import {
 } from './utils/auth';
 import { fetchUserProfile, saveUserProfile } from './utils/profileApi';
 import {
+  D1_STORAGE_KEYS,
+  getSyncBackend,
+  setSyncBackend,
+} from './utils/d1Sync';
+import {
   notifyExtensionUiLang,
   requestExtensionUiLang,
   subscribeExtensionReviewUpdated,
@@ -120,7 +125,9 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [currentLang, setCurrentLangState] = useState(() => getCurrentLang());
   const [uiLang, setUiLangState] = useState(() => getUiLang());
+  const [syncBackend, setSyncBackendState] = useState(() => getSyncBackend());
   const [theme, setThemeState] = useState(() => getTheme());
+  const profilePullKeyRef = useRef('');
 
   useEffect(() => {
     applyTheme(theme);
@@ -154,6 +161,9 @@ export default function App() {
         event.key === STORAGE_KEYS.GAS_URLS_BY_EMAIL
       ) {
         setApiUrlState(getApiUrl());
+      }
+      if (event.key === D1_STORAGE_KEYS.SYNC_BACKEND) {
+        setSyncBackendState(getSyncBackend());
       }
     };
     window.addEventListener('storage', handleAuthStorage);
@@ -212,7 +222,69 @@ export default function App() {
     const saved = setUiLang(nextLang, updatedAt);
     setUiLangState(saved);
     notifyExtensionUiLang(saved, updatedAt);
+
+    if (
+      (apiUrl || syncBackend === 'd1') &&
+      (authSession?.profileToken || authSession?.idToken)
+    ) {
+      saveUserProfile({
+        gasUrl: apiUrl || '',
+        defaultLang: currentLang,
+        uiLang: saved,
+        syncBackend,
+        idToken: authSession.idToken,
+        profileToken: authSession.profileToken,
+      })
+        .then((synced) => {
+          if (synced?.profileToken) {
+            updateSessionProfileToken(synced.profileToken, synced.profileExp);
+          }
+        })
+        .catch(() => {});
+    }
   };
+
+  const applyCloudProfile = useCallback((cloudProfile, emailHint = '') => {
+    if (!cloudProfile) {
+      return {
+        savedUrl: '',
+        effectiveLang: null,
+        effectiveUiLang: null,
+        effectiveBackend: null,
+      };
+    }
+
+    let savedUrl = '';
+    if (cloudProfile.gasUrl) {
+      savedUrl = setApiUrl(cloudProfile.gasUrl, emailHint);
+      setApiUrlState(savedUrl);
+    }
+
+    let effectiveBackend = null;
+    if (
+      cloudProfile.syncBackend === 'gas' ||
+      cloudProfile.syncBackend === 'd1'
+    ) {
+      effectiveBackend = setSyncBackend(cloudProfile.syncBackend);
+      setSyncBackendState(effectiveBackend);
+    }
+
+    let effectiveLang = null;
+    if (cloudProfile.defaultLang) {
+      effectiveLang = setCurrentLang(cloudProfile.defaultLang);
+      setCurrentLangState(effectiveLang);
+    }
+
+    let effectiveUiLang = null;
+    if (cloudProfile.uiLang === 'vi' || cloudProfile.uiLang === 'en') {
+      const now = Date.now();
+      effectiveUiLang = setUiLang(cloudProfile.uiLang, now);
+      setUiLangState(effectiveUiLang);
+      notifyExtensionUiLang(effectiveUiLang, now);
+    }
+
+    return { savedUrl, effectiveLang, effectiveUiLang, effectiveBackend };
+  }, []);
 
   const handleGoogleCredential = useCallback(
     async (idToken) => {
@@ -235,28 +307,27 @@ export default function App() {
         }
 
         const saved = saveAuthSessionFromIdToken(idToken, authResult, cloudRes);
+        if (cloudRes) {
+          profilePullKeyRef.current = saved?.email || resolvedEmail || 'authenticated';
+        }
         setAuthSessionState(saved);
+
+        const applied = applyCloudProfile(
+          cloudProfile,
+          saved?.email || resolvedEmail
+        );
 
         if (resolvedUrl) {
           const savedUrl = setApiUrl(resolvedUrl, saved?.email || resolvedEmail);
           setApiUrlState(savedUrl);
 
-          if (cloudProfile?.defaultLang) {
-            const savedLang = setCurrentLang(cloudProfile.defaultLang);
-            setCurrentLangState(savedLang);
-          }
-          if (cloudProfile?.uiLang) {
-            const savedUi = setUiLang(cloudProfile.uiLang, Date.now());
-            setUiLangState(savedUi);
-            notifyExtensionUiLang(savedUi, Date.now());
-          }
-
           // Backfill cloud registry if user already had a local GAS URL but no D1 record yet
           if (!cloudProfile?.gasUrl && cloudRes?.profileToken) {
             saveUserProfile({
               gasUrl: savedUrl,
-              defaultLang: currentLang,
-              uiLang,
+              defaultLang: applied.effectiveLang || currentLang,
+              uiLang: applied.effectiveUiLang || uiLang,
+              syncBackend: applied.effectiveBackend || getSyncBackend(),
               profileToken: cloudRes.profileToken,
             }).then((synced) => {
               if (synced?.profileToken) {
@@ -277,7 +348,7 @@ export default function App() {
         setSigningIn(false);
       }
     },
-    [currentLang, uiLang]
+    [applyCloudProfile, currentLang, uiLang]
   );
 
   const handleCompleteGasSetup = useCallback(
@@ -305,6 +376,7 @@ export default function App() {
           gasUrl: savedUrl,
           defaultLang: currentLang,
           uiLang,
+          syncBackend,
           idToken: authSession.idToken,
           profileToken: authSession.profileToken,
         });
@@ -321,7 +393,7 @@ export default function App() {
         setConnectingUrl(false);
       }
     },
-    [authSession, currentLang, uiLang]
+    [authSession, currentLang, syncBackend, uiLang]
   );
 
   const handleSignOut = useCallback(() => {
@@ -331,7 +403,12 @@ export default function App() {
     setAuthError('');
   }, []);
 
-  const handleSaveSettings = ({ url, lang, uiLanguage }) => {
+  const handleSaveSettings = ({
+    url,
+    lang,
+    uiLanguage,
+    syncBackend: nextBackend,
+  }) => {
     const savedUrl = setApiUrl(url, authSession?.email);
     const savedLang = setCurrentLang(lang);
     setApiUrlState(savedUrl);
@@ -340,12 +417,21 @@ export default function App() {
     if (uiLanguage) {
       handleChangeUiLang(uiLanguage);
     }
+    const resolvedBackend =
+      nextBackend === 'd1' || nextBackend === 'gas'
+        ? setSyncBackend(nextBackend)
+        : getSyncBackend();
+    setSyncBackendState(resolvedBackend);
 
-    if (savedUrl && (authSession?.profileToken || authSession?.idToken)) {
+    if (
+      (savedUrl || resolvedBackend === 'd1') &&
+      (authSession?.profileToken || authSession?.idToken)
+    ) {
       saveUserProfile({
         gasUrl: savedUrl,
         defaultLang: savedLang,
         uiLang: nextUiLang,
+        syncBackend: resolvedBackend,
         idToken: authSession.idToken,
         profileToken: authSession.profileToken,
       }).then((synced) => {
@@ -359,6 +445,45 @@ export default function App() {
   const isAuthenticated = hasAuthToken(authSession);
   const isReady = isAuthenticated && Boolean(apiUrl);
   const renewAttemptedRef = useRef('');
+
+  // Pull /api/profile on startup/mount when authenticated to sync syncBackend, gasUrl, defaultLang & uiLang
+  useEffect(() => {
+    const hasProfileAuth = Boolean(
+      authSession?.profileToken || authSession?.idToken
+    );
+    if (!hasProfileAuth) {
+      profilePullKeyRef.current = '';
+      return undefined;
+    }
+    const pullKey = authSession?.email || 'authenticated';
+    if (profilePullKeyRef.current === pullKey) return undefined;
+
+    let active = true;
+    fetchUserProfile({
+      profileToken: authSession.profileToken,
+      idToken: authSession.idToken,
+    })
+      .then((cloudRes) => {
+        if (!active || !cloudRes) return;
+        profilePullKeyRef.current = pullKey;
+        if (cloudRes.profileToken) {
+          updateSessionProfileToken(cloudRes.profileToken, cloudRes.profileExp);
+        }
+        applyCloudProfile(cloudRes.profile, cloudRes.email || authSession.email);
+      })
+      .catch(() => {
+        // Non-fatal: keep local storage preferences when offline
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    applyCloudProfile,
+    authSession?.email,
+    authSession?.idToken,
+    authSession?.profileToken,
+  ]);
 
   // Silently upgrade legacy 1-hour idToken sessions or slide-renew expiring 30-day sessions
   useEffect(() => {
@@ -514,6 +639,8 @@ export default function App() {
                           authSession={authSession}
                           currentLang={currentLang}
                           uiLang={uiLang}
+                          syncBackend={syncBackend}
+                          onChangeSyncBackend={setSyncBackendState}
                           theme={theme}
                           onChangeTheme={handleChangeTheme}
                           onChangeUiLang={handleChangeUiLang}

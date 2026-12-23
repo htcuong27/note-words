@@ -1,0 +1,16 @@
+{
+  "name": "note-word",
+  "private": true,
+  "scripts": {
+    "test:cloud": "npm --prefix backend-cloud test",
+    "test:web": "npm --prefix web-app test",
+    "test:rust": "cargo test --manifest-path macos-app/src-tauri/Cargo.toml",
+    "test:all": "npm run test:cloud && npm run test:web && npm run test:rust",
+    "build:web": "npm --prefix web-app run build",
+    "build:ext": "npm --prefix extension run build",
+    "build:mac": "npm --prefix macos-app run build",
+    "deploy:api": "npm --prefix backend-cloud run deploy",
+    "deploy:web": "npm --prefix web-app run deploy",
+    "install:mac": "npm --prefix macos-app run tauri:install"
+  }
+}

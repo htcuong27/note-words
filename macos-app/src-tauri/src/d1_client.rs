@@ -3,8 +3,24 @@ use serde_json::{json, Value};
 
 use crate::models::{AuthSession, Word};
 
-pub const DEFAULT_SYNC_API_URL: &str = "https://note-word.pages.dev/api/sync";
+pub const DEFAULT_SYNC_API_URL: &str = "https://notewords-api.cuongzhuynh.workers.dev/api/sync";
 pub const MAX_D1_BATCH_OPS: usize = 100;
+
+pub fn resolve_sync_api_url() -> String {
+    if let Ok(url) = std::env::var("NOTEWORDS_SYNC_API_URL") {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Some(url) = option_env!("NOTEWORDS_SYNC_API_URL") {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    DEFAULT_SYNC_API_URL.to_string()
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -169,13 +185,14 @@ pub async fn sync_delta(
         "ops": ops,
     });
 
+    let sync_url = resolve_sync_api_url();
     let resp = client
-        .post(DEFAULT_SYNC_API_URL)
+        .post(&sync_url)
         .header("Authorization", format!("Bearer {bearer}"))
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("D1 sync network error: {e}"))?;
+        .map_err(|e| format!("D1 sync network error: {}", crate::gas_client::format_reqwest_error(&e)))?;
 
     let status = resp.status();
     let json_val: Value = resp

@@ -11,16 +11,22 @@
  *   - GET  /api/sync?action=STATS&lang=English&clientToday=...   : Compute SRS mastery, streak, heatmap, forecast, leeches
  */
 
+import { verifyAuthToken } from '../lib/auth.js';
 import {
-  buildCorsHeaders,
-  jsonResponse,
-  verifyAuthToken,
-} from '../_shared/auth.js';
+  addDaysToDateString,
+  getUtcTodayString,
+  isValidDateOnly,
+  parseSinceMs,
+  resolveToday,
+} from '../lib/dates.js';
+import { jsonResponse, optionsResponse } from '../lib/http.js';
+import { calculateSm2, normalizeSm2Mode } from '../lib/sm2.js';
+
+export { calculateSm2 };
 
 const DEFAULT_LANG = 'English';
 const MAX_BATCH_OPS = 100;
 const IN_QUERY_CHUNK_SIZE = 80;
-const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const MAX_LEN = {
   id: 128,
@@ -67,115 +73,7 @@ function normalizeTags(raw) {
   return out.join(', ').slice(0, MAX_LEN.tags);
 }
 
-function isValidDateOnly(str) {
-  if (typeof str !== 'string' || !DATE_ONLY_RE.test(str)) return false;
-  const [y, m, d] = str.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return (
-    dt.getUTCFullYear() === y &&
-    dt.getUTCMonth() === m - 1 &&
-    dt.getUTCDate() === d
-  );
-}
 
-function getUtcTodayString() {
-  const now = new Date();
-  const y = now.getUTCFullYear();
-  const m = String(now.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(now.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function resolveToday(clientToday) {
-  const candidate = String(clientToday || '').trim();
-  return isValidDateOnly(candidate) ? candidate : getUtcTodayString();
-}
-
-function addDaysToDateString(dateStr, days) {
-  const base = isValidDateOnly(dateStr) ? dateStr : getUtcTodayString();
-  const [y, m, d] = base.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + days));
-  const yy = dt.getUTCFullYear();
-  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(dt.getUTCDate()).padStart(2, '0');
-  return `${yy}-${mm}-${dd}`;
-}
-
-function parseSinceMs(rawSince) {
-  if (rawSince === undefined || rawSince === null || rawSince === '') return 0;
-  if (typeof rawSince === 'number') {
-    return Number.isFinite(rawSince) && rawSince > 0 ? Math.floor(rawSince) : 0;
-  }
-  const str = String(rawSince).trim();
-  if (!str) return 0;
-  if (/^\d+$/.test(str)) {
-    const n = Number(str);
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
-  }
-  const parsed = Date.parse(str);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
-}
-
-function normalizeSm2Mode(raw) {
-  return String(raw || 'standard').trim().toLowerCase() === 'gentle'
-    ? 'gentle'
-    : 'standard';
-}
-
-export function calculateSm2(current, quality, clientToday, sm2Mode = 'standard') {
-  const mode = normalizeSm2Mode(sm2Mode);
-  const parsedQ = Number(quality);
-  const q = Number.isFinite(parsedQ) ? Math.max(0, Math.min(5, Math.round(parsedQ))) : 1;
-  let repetition = Math.max(0, Math.floor(Number(current?.repetition) || 0));
-  const previousInterval = Math.max(0, Math.round(Number(current?.interval) || 0));
-  const parsedEf = Number(current?.ease_factor ?? current?.easeFactor);
-  let easeFactor =
-    Number.isFinite(parsedEf) && parsedEf > 0 ? Math.max(1.3, parsedEf) : 2.5;
-  let interval;
-
-  if (q < 3) {
-    repetition = 0;
-    interval = 1;
-  } else {
-    const delta = 0.1 - (5 - q) * (0.08 + (5 - q) * 0.02);
-    easeFactor = Math.round(Math.max(1.3, easeFactor + delta) * 100) / 100;
-
-    if (mode === 'gentle' && repetition === 0) {
-      interval = q >= 5 ? 3 : 1;
-    } else if (mode === 'gentle' && repetition === 1) {
-      interval = q >= 5 ? 6 : q >= 4 ? 3 : 2;
-    } else if (mode === 'gentle' && repetition === 2) {
-      interval = q >= 5 ? 10 : q >= 4 ? 6 : 4;
-    } else if (repetition === 0) {
-      interval = q >= 5 ? 4 : q >= 4 ? 2 : 1;
-    } else if (repetition === 1 && previousInterval <= 2) {
-      interval = q >= 5 ? 8 : q >= 4 ? 6 : 4;
-    } else {
-      const safeInterval = Math.max(1, previousInterval);
-      const hardInterval = Math.max(safeInterval + 1, Math.round(safeInterval * 1.2));
-      const goodInterval = Math.max(hardInterval + 1, Math.round(safeInterval * easeFactor));
-      if (q < 4) {
-        interval = hardInterval;
-      } else if (q < 5) {
-        interval = goodInterval;
-      } else {
-        interval = Math.max(
-          goodInterval + 1,
-          Math.round(safeInterval * easeFactor * 1.3)
-        );
-      }
-    }
-    repetition += 1;
-  }
-
-  const baseToday = resolveToday(clientToday);
-  return {
-    repetition,
-    interval,
-    easeFactor,
-    nextReviewDate: addDaysToDateString(baseToday, interval),
-  };
-}
 
 function rowToWord(row) {
   const updatedAtMs = Number(row.updated_at) || 0;
@@ -355,10 +253,7 @@ function deriveReviewDate(payload, fallbackToday) {
 }
 
 export async function onRequestOptions(context) {
-  return new Response(null, {
-    status: 204,
-    headers: buildCorsHeaders(context.request),
-  });
+  return optionsResponse(context.request);
 }
 
 export async function onRequestPost(context) {

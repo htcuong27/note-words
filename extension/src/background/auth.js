@@ -11,9 +11,10 @@ export const AUTH_SESSION_KEY = 'AUTH_SESSION';
 export const AUTH_EXPLICIT_SIGN_OUT_KEY = 'AUTH_EXPLICIT_SIGN_OUT';
 export const GAS_URLS_BY_EMAIL_KEY = 'GAS_WEB_APP_URLS_BY_EMAIL';
 export const SYNC_BACKEND_KEY = 'SYNC_BACKEND';
-const DEFAULT_PROFILE_API_URL = 'https://note-word.pages.dev/api/profile';
+const DEFAULT_PROFILE_API_URL = 'https://notewords-api.cuongzhuynh.workers.dev/api/profile';
 const EXPIRY_BUFFER_SEC = 60;
 const SESSION_RENEW_THRESHOLD_SEC = 7 * 24 * 60 * 60; // Renew when < 7 days remain
+let inflightProfilePull = null;
 
 export function normalizeSyncBackend(value) {
   return value === 'd1' ? 'd1' : 'gas';
@@ -21,10 +22,13 @@ export function normalizeSyncBackend(value) {
 
 function getProfileApiUrl() {
   try {
-    return (
-      String(import.meta.env?.VITE_PROFILE_API_URL || '').trim() ||
-      DEFAULT_PROFILE_API_URL
-    );
+    const explicit = String(import.meta.env?.VITE_PROFILE_API_URL || '').trim();
+    if (explicit) return explicit;
+    const base = String(import.meta.env?.VITE_CLOUD_API_BASE || '')
+      .trim()
+      .replace(/\/+$/, '');
+    if (base) return `${base}/api/profile`;
+    return DEFAULT_PROFILE_API_URL;
   } catch {
     return DEFAULT_PROFILE_API_URL;
   }
@@ -164,6 +168,124 @@ export async function fetchCloudProfile({ idToken, profileToken } = {}) {
     };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Pull the signed-in user's cloud profile from `/api/profile`, refresh `profileToken`
+ * in `AUTH_SESSION` when returned, and apply changed `syncBackend` / `gasUrl` /
+ * `defaultLang` / `uiLang` values into `chrome.storage.sync`.
+ */
+export async function pullAndApplyCloudProfile({ session } = {}) {
+  if (inflightProfilePull) {
+    return await inflightProfilePull;
+  }
+
+  inflightProfilePull = (async () => {
+    const activeSession = session || (await getStoredAuthSession());
+    if (!hasD1Token(activeSession)) {
+      return { ok: false, skipped: true, changed: false, session: activeSession };
+    }
+
+    const cloudRes = await fetchCloudProfile({
+      idToken: activeSession.idToken,
+      profileToken: activeSession.profileToken,
+    });
+    if (!cloudRes) {
+      return { ok: false, changed: false, session: activeSession };
+    }
+
+    let nextSession = activeSession;
+    const nextProfileToken = String(cloudRes.profileToken || '').trim();
+    const nextProfileExp = Number(cloudRes.profileExp) || 0;
+    const nextEmail = String(cloudRes.email || activeSession.email || '')
+      .trim()
+      .toLowerCase();
+
+    if (
+      (nextProfileToken && nextProfileToken !== activeSession.profileToken) ||
+      (nextProfileExp && nextProfileExp !== activeSession.profileExp) ||
+      (nextEmail && nextEmail !== activeSession.email)
+    ) {
+      nextSession = {
+        ...activeSession,
+        email: nextEmail,
+        profileToken: nextProfileToken || activeSession.profileToken || '',
+        profileExp: nextProfileExp || Number(activeSession.profileExp) || 0,
+      };
+      await chrome.storage.local.set({ [AUTH_SESSION_KEY]: nextSession });
+    }
+
+    const cloudProfile = cloudRes.profile;
+    if (!cloudProfile) {
+      return {
+        ok: true,
+        changed: false,
+        gasUrlChanged: false,
+        session: nextSession,
+        profile: null,
+        syncUpdates: {},
+      };
+    }
+
+    const currentSync = await chrome.storage.sync.get([
+      SYNC_BACKEND_KEY,
+      'GAS_WEB_APP_URL',
+      'NOTE_WORD_LANG',
+      'UI_LANG',
+    ]);
+
+    const syncUpdates = {};
+    if (cloudProfile.syncBackend === 'd1' || cloudProfile.syncBackend === 'gas') {
+      const nextSyncBackend = normalizeSyncBackend(cloudProfile.syncBackend);
+      if (nextSyncBackend !== normalizeSyncBackend(currentSync[SYNC_BACKEND_KEY])) {
+        syncUpdates[SYNC_BACKEND_KEY] = nextSyncBackend;
+      }
+    }
+
+    const nextLang = String(cloudProfile.defaultLang || '').trim();
+    if (nextLang && nextLang !== String(currentSync.NOTE_WORD_LANG || '').trim()) {
+      syncUpdates.NOTE_WORD_LANG = nextLang;
+    }
+
+    const nextUiLang =
+      cloudProfile.uiLang === 'en'
+        ? 'en'
+        : cloudProfile.uiLang === 'vi'
+          ? 'vi'
+          : '';
+    if (nextUiLang && nextUiLang !== currentSync.UI_LANG) {
+      syncUpdates.UI_LANG = nextUiLang;
+      syncUpdates.UI_LANG_UPDATED_AT = Date.now();
+    }
+
+    const nextGasUrl = normalizeGasUrl(cloudProfile.gasUrl || '');
+    const currentGasUrl = normalizeGasUrl(currentSync.GAS_WEB_APP_URL);
+    let gasUrlChanged = false;
+    if (nextGasUrl && nextGasUrl !== currentGasUrl) {
+      await setGasUrlForEmail(nextEmail, nextGasUrl);
+      gasUrlChanged = true;
+    }
+
+    const hasSyncUpdates = Object.keys(syncUpdates).length > 0;
+    if (hasSyncUpdates) {
+      await chrome.storage.sync.set(syncUpdates);
+    }
+
+    return {
+      ok: true,
+      changed: hasSyncUpdates || gasUrlChanged,
+      gasUrlChanged,
+      session: nextSession,
+      profile: cloudProfile,
+      syncUpdates,
+    };
+  })();
+
+  try {
+    return await inflightProfilePull;
+  } finally {
+    inflightProfilePull = null;
   }
 }
 

@@ -298,6 +298,9 @@ export default function Popup() {
         if (changes.SYNC_BACKEND) {
           setSyncBackend(changes.SYNC_BACKEND.newValue === 'd1' ? 'd1' : 'gas');
         }
+        if (changes.GAS_WEB_APP_URL) {
+          setGasUrl(normalizeGasUrl(changes.GAS_WEB_APP_URL.newValue));
+        }
       }
       if (areaName === 'local') {
         if (changes.CACHED_DUE_WORDS) {
@@ -322,14 +325,29 @@ export default function Popup() {
     return () => chrome.storage.onChanged.removeListener(handleStorageChange);
   }, []);
 
-  const handleChangeUiLang = useCallback(async (nextLang) => {
-    const normalized = nextLang === 'en' ? 'en' : 'vi';
-    setUiLang(normalized);
-    await saveSyncSettings({
-      UI_LANG: normalized,
-      UI_LANG_UPDATED_AT: Date.now(),
-    });
-  }, []);
+  const handleChangeUiLang = useCallback(
+    async (nextLang) => {
+      const normalized = nextLang === 'en' ? 'en' : 'vi';
+      setUiLang(normalized);
+      await saveSyncSettings({
+        UI_LANG: normalized,
+        UI_LANG_UPDATED_AT: Date.now(),
+      });
+      if (
+        authSession?.sessionToken ||
+        authSession?.idToken ||
+        authSession?.profileToken
+      ) {
+        await saveUserProfileCloud({
+          gasUrl: normalizeGasUrl(gasUrl),
+          defaultLang: sheetLang,
+          uiLang: normalized,
+          syncBackend,
+        });
+      }
+    },
+    [authSession, gasUrl, sheetLang, syncBackend]
+  );
 
   const handleQuickAddWord = useCallback(
     async ({ word, meaning, context }) => {

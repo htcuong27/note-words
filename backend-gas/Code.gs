@@ -91,6 +91,7 @@ const API_CAPABILITIES = [
   "list_langs",
   "lookup_word",
   "export_data",
+  "mirror_upsert",
 ];
 
 let isHoldingScriptLock = false;
@@ -169,8 +170,21 @@ function doPost(e) {
       });
     }
 
-    const user = authenticateRequest(payload);
     const action = payload.action;
+
+    if (action === "MIRROR_UPSERT") {
+      const mirrorResult = handleMirrorUpsertRequest(payload);
+      return jsonResponse({
+        success: true,
+        action: action,
+        lang: mirrorResult.lang,
+        upsertedCount: mirrorResult.upsertedCount,
+        deletedCount: mirrorResult.deletedCount,
+        serverTime: mirrorResult.serverTime,
+      });
+    }
+
+    const user = authenticateRequest(payload);
 
     if (action === "AUTH_ME") {
       const session = createSessionToken(user);

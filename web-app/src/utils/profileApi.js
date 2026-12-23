@@ -5,7 +5,9 @@
  * (e.g. during local `vite dev` without wrangler), allowing seamless fallback to local storage.
  */
 
-const PROFILE_ENDPOINT = '/api/profile';
+import { cloudApiUrl } from './cloudApi';
+
+const PROFILE_ENDPOINT = cloudApiUrl('/api/profile');
 
 function pickBearerToken({ profileToken, idToken } = {}) {
   const cleanProfile = String(profileToken || '').trim();
@@ -47,6 +49,8 @@ export async function saveUserProfile({
   defaultLang = 'English',
   uiLang = 'vi',
   syncBackend,
+  gasMirrorEnabled,
+  gasMirrorSecret,
   idToken,
   profileToken,
 } = {}) {
@@ -63,6 +67,12 @@ export async function saveUserProfile({
     if (cleanGasUrl) body.gasUrl = cleanGasUrl;
     if (syncBackend === 'gas' || syncBackend === 'd1') {
       body.syncBackend = syncBackend;
+    }
+    if (typeof gasMirrorEnabled === 'boolean') {
+      body.gasMirrorEnabled = gasMirrorEnabled;
+    }
+    if (typeof gasMirrorSecret === 'string') {
+      body.gasMirrorSecret = gasMirrorSecret;
     }
 
     const response = await fetch(PROFILE_ENDPOINT, {

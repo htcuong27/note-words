@@ -1,0 +1,19 @@
+# Local secrets/environment variables for `notewords-api` (Wrangler dev).
+# Copy this file to `.dev.vars` (git-ignored) and fill in real values.
+# NEVER commit `.dev.vars` or real credentials.
+
+# Secret used to sign 30-day HMAC-SHA256 `nwp1` profile session tokens.
+# If omitted, the Worker falls back to a secret persisted in D1.
+# Generate a strong value with: openssl rand -hex 32
+# PROFILE_TOKEN_SECRET=replace-with-random-64-hex-chars
+
+# Optional server-side Gemini API key for Hybrid AI (`/api/ai`).
+# Users can still supply their own key per request via `X-Gemini-Key` (BYOK).
+# GEMINI_API_KEY=your-gemini-api-key
+
+# Optional Gemini model override (defaults to `gemini-2.0-flash`).
+# GEMINI_MODEL=gemini-2.0-flash
+
+# Optional comma-separated Google OAuth client IDs allowed for ID token verification.
+# (Falls back to `VITE_GOOGLE_CLIENT_ID` if set.)
+# ALLOWED_GOOGLE_CLIENT_IDS=your-client-id.apps.googleusercontent.com

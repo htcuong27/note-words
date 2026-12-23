@@ -1,0 +1,17 @@
+{
+  "name": "notewords-backend-cloud",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "db:migrate:local": "wrangler d1 migrations apply notewords-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply notewords-db --remote"
+  },
+  "devDependencies": {
+    "vitest": "^3.0.0",
+    "wrangler": "^4.0.0"
+  }
+}

@@ -134,7 +134,7 @@ fn spawn_background_scheduler(app: AppHandle) {
                 }
             }
 
-            if cfg.gas_url.trim().is_empty() {
+            if cfg.gas_url.trim().is_empty() && !cfg.sync_backend.eq_ignore_ascii_case("d1") {
                 continue;
             }
             let has_session = services

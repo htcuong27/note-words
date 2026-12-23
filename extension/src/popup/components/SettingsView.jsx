@@ -9,6 +9,7 @@ import {
   Globe,
   Highlighter,
   LogOut,
+  Monitor,
   PauseCircle,
   PlayCircle,
   Save,
@@ -97,20 +98,22 @@ export default function SettingsView({
       <form
         onSubmit={onSubmit}
         noValidate
-        className="space-y-3.5 rounded-2xl border border-stone-200/90 bg-white p-4 shadow-xs"
+        className="space-y-3 rounded-2xl border border-stone-200/90 bg-white p-4 shadow-xs"
       >
-        <h1 className="nw-headword text-base font-bold text-stone-900">
-          {t.settingsTitle}
-        </h1>
+        <div className="flex items-center gap-1.5">
+          <Database className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+          <h2 className="nw-headword text-xs font-bold text-stone-900">
+            {t.sectionSyncTitle}
+          </h2>
+        </div>
 
         {/* Sync Backend Selector */}
         <div className="space-y-1">
           <label
             htmlFor="sync-backend-select"
-            className="flex items-center gap-1 text-xs font-semibold text-stone-800"
+            className="block text-xs font-semibold text-stone-800"
           >
-            <Database className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-            <span>{t.syncBackendLabel}</span>
+            {t.syncBackendLabel}
           </label>
           <select
             id="sync-backend-select"
@@ -200,25 +203,9 @@ export default function SettingsView({
           </select>
         </div>
 
-        {/* Display Language Selector */}
-        <div className="space-y-1 border-t border-stone-100 pt-3">
-          <label
-            htmlFor="ui-lang-select"
-            className="flex items-center gap-1 text-xs font-semibold text-stone-800"
-          >
-            <Globe className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-            <span>{t.uiLangLabel}</span>
-          </label>
-          <select
-            id="ui-lang-select"
-            value={uiLang}
-            onChange={(e) => onChangeUiLang(e.target.value)}
-            className="nw-select w-full"
-          >
-            <option value="vi">Tiếng Việt</option>
-            <option value="en">English</option>
-          </select>
-        </div>
+        <p className="rounded-lg bg-[#FAF8F4] px-2.5 py-1.5 text-[11px] leading-snug text-stone-600 ring-1 ring-stone-200/70">
+          {t.sectionSyncNote}
+        </p>
 
         {/* Save Button */}
         <button
@@ -258,145 +245,183 @@ export default function SettingsView({
         )}
       </form>
 
-      {/* Capture Controls: Pause 1h & Site Denylist */}
-      <div className="space-y-2.5 rounded-2xl border border-stone-200/90 bg-white p-4 shadow-xs">
-        <div className="nw-headword text-xs font-bold text-stone-900">
-          {t.captureControlsTitle}
-        </div>
-
-        <div className="flex flex-col gap-2">
-          <button
-            type="button"
-            onClick={onTogglePause}
-            className={`inline-flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
-              isPaused
-                ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100/70'
-                : 'border-stone-200 bg-[#FAF8F4] text-stone-800 hover:border-stone-300 hover:bg-stone-100'
-            }`}
-          >
-            <span className="flex items-center gap-1.5">
-              {isPaused ? (
-                <PlayCircle className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
-              ) : (
-                <PauseCircle className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-              )}
-              <span>
-                {isPaused ? t.pausedRemaining(pausedMinutesLeft) : t.pause1h}
-              </span>
-            </span>
-            {isPaused && (
-              <span className="rounded-md bg-amber-700 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                {t.resumeNow}
-              </span>
-            )}
-          </button>
-
-          {currentHostname && (
-            <button
-              type="button"
-              onClick={onToggleCurrentSite}
-              className={`inline-flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
-                isCurrentSiteDisabled
-                  ? 'border-rose-200 bg-rose-50 text-rose-900 hover:bg-rose-100/70'
-                  : 'border-stone-200 bg-[#FAF8F4] text-stone-800 hover:border-stone-300 hover:bg-stone-100'
-              }`}
-            >
-              <span className="flex min-w-0 items-center gap-1.5 truncate">
-                <Ban
-                  className={`h-3.5 w-3.5 shrink-0 ${
-                    isCurrentSiteDisabled ? 'text-rose-700' : 'text-stone-600'
-                  }`}
-                  aria-hidden="true"
-                />
-                <span className="truncate">
-                  {isCurrentSiteDisabled
-                    ? t.disabledOnSite(currentHostname)
-                    : t.disableOnSite(currentHostname)}
-                </span>
-              </span>
-              {isCurrentSiteDisabled && (
-                <span className="shrink-0 rounded-md bg-white px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 ring-1 ring-rose-200">
-                  {t.enableSite}
-                </span>
-              )}
-            </button>
-          )}
-        </div>
-
-        {Array.isArray(disabledDomains) && disabledDomains.length > 0 && (
-          <div className="space-y-1.5 border-t border-stone-100 pt-2.5">
-            <p className="text-[11px] font-semibold text-stone-700">
-              {t.disabledSitesLabel}
-            </p>
-            <ul className="flex flex-wrap gap-1.5">
-              {disabledDomains.map((host) => (
-                <li
-                  key={host}
-                  className="inline-flex max-w-full items-center gap-1 rounded-full border border-stone-200 bg-[#FAF8F4] py-0.5 pr-1 pl-2 text-[11px] font-medium text-stone-700"
-                >
-                  <span className="truncate">{host}</span>
-                  <button
-                    type="button"
-                    onClick={() => onRemoveDisabledDomain(host)}
-                    aria-label={t.removeSiteAria(host)}
-                    className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-stone-500 hover:bg-stone-200 hover:text-stone-900"
-                  >
-                    <X className="h-3 w-3" aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        <p className="text-[11px] leading-relaxed text-stone-500">
-          {t.shortcutHint}
-        </p>
-      </div>
-
-      {/* Web Highlighter Settings (Opt-in) */}
+      {/* 2. Display & Language */}
       <div className="space-y-2.5 rounded-2xl border border-stone-200/90 bg-white p-4 shadow-xs">
         <div className="flex items-center gap-1.5">
-          <Highlighter className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-          <div className="nw-headword text-xs font-bold text-stone-900">
-            {t.webHighlightTitle}
-          </div>
+          <Globe className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+          <h2 className="nw-headword text-xs font-bold text-stone-900">
+            {t.sectionDisplayTitle}
+          </h2>
         </div>
-
-        <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-stone-200 bg-[#FAF8F4] px-3 py-2 text-xs text-stone-800 hover:bg-stone-100/80">
-          <input
-            type="checkbox"
-            checked={Boolean(webHighlightEnabled)}
-            onChange={(e) => onChangeWebHighlightEnabled?.(e.target.checked)}
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer accent-blue-700"
-          />
-          <span className="leading-snug font-medium">
-            {t.webHighlightToggle}
-          </span>
-        </label>
 
         <div className="space-y-1">
           <label
-            htmlFor="web-highlight-scope"
-            className="block text-[11px] font-semibold text-stone-700"
+            htmlFor="ui-lang-select"
+            className="block text-xs font-semibold text-stone-800"
           >
-            {t.webHighlightScopeLabel}
+            {t.uiLangLabel}
           </label>
           <select
-            id="web-highlight-scope"
-            value={webHighlightScope || 'due_only'}
-            onChange={(e) => onChangeWebHighlightScope?.(e.target.value)}
-            disabled={!webHighlightEnabled}
-            className="nw-select w-full disabled:opacity-50"
+            id="ui-lang-select"
+            value={uiLang}
+            onChange={(e) => onChangeUiLang(e.target.value)}
+            className="nw-select w-full"
           >
-            <option value="due_only">{t.webHighlightScopeDue}</option>
-            <option value="all">{t.webHighlightScopeAll}</option>
+            <option value="vi">Tiếng Việt</option>
+            <option value="en">English</option>
           </select>
         </div>
+      </div>
 
-        <p className="text-[11px] leading-relaxed text-stone-500">
-          {t.webHighlightHint}
-        </p>
+      {/* 3. This device (Extension-only controls) */}
+      <div className="space-y-3 rounded-2xl border border-stone-200/90 bg-white p-4 shadow-xs">
+        <div className="flex items-center gap-1.5">
+          <Monitor className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+          <h2 className="nw-headword text-xs font-bold text-stone-900">
+            {t.sectionDeviceTitle}
+          </h2>
+        </div>
+
+        {/* Capture Controls: Pause 1h & Site Denylist */}
+        <div className="space-y-2">
+          <div className="text-[11px] font-semibold text-stone-700">
+            {t.captureControlsTitle}
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={onTogglePause}
+              className={`inline-flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                isPaused
+                  ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100/70'
+                  : 'border-stone-200 bg-[#FAF8F4] text-stone-800 hover:border-stone-300 hover:bg-stone-100'
+              }`}
+            >
+              <span className="flex items-center gap-1.5">
+                {isPaused ? (
+                  <PlayCircle className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+                ) : (
+                  <PauseCircle className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                )}
+                <span>
+                  {isPaused ? t.pausedRemaining(pausedMinutesLeft) : t.pause1h}
+                </span>
+              </span>
+              {isPaused && (
+                <span className="rounded-md bg-amber-700 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                  {t.resumeNow}
+                </span>
+              )}
+            </button>
+
+            {currentHostname && (
+              <button
+                type="button"
+                onClick={onToggleCurrentSite}
+                className={`inline-flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                  isCurrentSiteDisabled
+                    ? 'border-rose-200 bg-rose-50 text-rose-900 hover:bg-rose-100/70'
+                    : 'border-stone-200 bg-[#FAF8F4] text-stone-800 hover:border-stone-300 hover:bg-stone-100'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-1.5 truncate">
+                  <Ban
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      isCurrentSiteDisabled ? 'text-rose-700' : 'text-stone-600'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    {isCurrentSiteDisabled
+                      ? t.disabledOnSite(currentHostname)
+                      : t.disableOnSite(currentHostname)}
+                  </span>
+                </span>
+                {isCurrentSiteDisabled && (
+                  <span className="shrink-0 rounded-md bg-white px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 ring-1 ring-rose-200">
+                    {t.enableSite}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+
+          {Array.isArray(disabledDomains) && disabledDomains.length > 0 && (
+            <div className="space-y-1.5 pt-1">
+              <p className="text-[11px] font-semibold text-stone-700">
+                {t.disabledSitesLabel}
+              </p>
+              <ul className="flex flex-wrap gap-1.5">
+                {disabledDomains.map((host) => (
+                  <li
+                    key={host}
+                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-stone-200 bg-[#FAF8F4] py-0.5 pr-1 pl-2 text-[11px] font-medium text-stone-700"
+                  >
+                    <span className="truncate">{host}</span>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveDisabledDomain(host)}
+                      aria-label={t.removeSiteAria(host)}
+                      className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-stone-500 hover:bg-stone-200 hover:text-stone-900"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <p className="text-[11px] leading-relaxed text-stone-500">
+            {t.shortcutHint}
+          </p>
+        </div>
+
+        {/* Web Highlighter Settings (Opt-in) */}
+        <div className="space-y-2 border-t border-stone-100 pt-3">
+          <div className="flex items-center gap-1.5">
+            <Highlighter className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+            <div className="text-[11px] font-semibold text-stone-700">
+              {t.webHighlightTitle}
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-stone-200 bg-[#FAF8F4] px-3 py-2 text-xs text-stone-800 hover:bg-stone-100/80">
+            <input
+              type="checkbox"
+              checked={Boolean(webHighlightEnabled)}
+              onChange={(e) => onChangeWebHighlightEnabled?.(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer accent-blue-700"
+            />
+            <span className="leading-snug font-medium">
+              {t.webHighlightToggle}
+            </span>
+          </label>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="web-highlight-scope"
+              className="block text-[11px] font-semibold text-stone-700"
+            >
+              {t.webHighlightScopeLabel}
+            </label>
+            <select
+              id="web-highlight-scope"
+              value={webHighlightScope || 'due_only'}
+              onChange={(e) => onChangeWebHighlightScope?.(e.target.value)}
+              disabled={!webHighlightEnabled}
+              className="nw-select w-full disabled:opacity-50"
+            >
+              <option value="due_only">{t.webHighlightScopeDue}</option>
+              <option value="all">{t.webHighlightScopeAll}</option>
+            </select>
+          </div>
+
+          <p className="text-[11px] leading-relaxed text-stone-500">
+            {t.webHighlightHint}
+          </p>
+        </div>
       </div>
 
       {/* Google Account Card */}

@@ -61,6 +61,42 @@ pub fn is_terminal_sync_error(err: &str) -> bool {
         || trimmed.starts_with("[CONFLICT]")
 }
 
+/// Format a `reqwest::Error` with category flags and the full `source()` chain
+/// so DNS, TLS, proxy, and timeout failures are directly diagnosable.
+pub fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut flags = Vec::new();
+    if err.is_timeout() {
+        flags.push("timeout");
+    }
+    if err.is_connect() {
+        flags.push("connect");
+    }
+    if err.is_redirect() {
+        flags.push("redirect");
+    }
+    if err.is_request() {
+        flags.push("request");
+    }
+
+    let mut msg = if flags.is_empty() {
+        err.to_string()
+    } else {
+        format!("[{}] {err}", flags.join(","))
+    };
+
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        let cause_str = cause.to_string();
+        if !cause_str.is_empty() && !msg.contains(&cause_str) {
+            msg.push_str(" | caused by: ");
+            msg.push_str(&cause_str);
+        }
+        source = cause.source();
+    }
+
+    msg
+}
+
 pub fn validate_gas_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -111,7 +147,7 @@ async fn post_gas(
         .body(body)
         .send()
         .await
-        .map_err(|e| format!("Failed to reach Google Apps Script: {e}"))?;
+        .map_err(|e| format!("Failed to reach Google Apps Script: {}", format_reqwest_error(&e)))?;
 
     let status = resp.status();
     if !status.is_success() {

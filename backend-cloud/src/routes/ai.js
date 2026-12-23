@@ -13,12 +13,22 @@
  *   3. Neither configured -> returns `{ ok: false, code: 'AI_NOT_CONFIGURED' }` (HTTP 200).
  */
 
-const TOKEN_INFO_ENDPOINT = 'https://oauth2.googleapis.com/tokeninfo';
-const PROFILE_TOKEN_VERSION = 'nwp1';
-const SECRET_META_KEY = 'profile_token_secret';
+import { verifyAuthToken } from '../lib/auth.js';
+import { getUtcTodayString } from '../lib/dates.js';
+import { jsonResponse as baseJsonResponse, optionsResponse } from '../lib/http.js';
+
 const DEFAULT_GEMINI_MODEL = 'gemini-2.0-flash';
 const DAILY_QUOTA_LIMIT = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const AI_CORS_OPTIONS = {
+  allowMethods: 'POST, OPTIONS',
+  allowHeaders: 'Authorization, Content-Type, X-Gemini-Key',
+};
+
+function jsonResponse(request, payload, status = 200) {
+  return baseJsonResponse(request, payload, status, AI_CORS_OPTIONS);
+}
 
 const CACHE_TTL_MS = {
   COMPARE_NUANCE: 7 * DAY_MS,
@@ -32,191 +42,6 @@ const VALID_ACTIONS = new Set([
   'CHECK_SENTENCE',
 ]);
 
-const ALLOWED_ORIGIN_PATTERNS = [
-  /^https:\/\/note-word\.pages\.dev$/i,
-  /^https:\/\/[a-z0-9-]+\.note-word\.pages\.dev$/i,
-  /^http:\/\/localhost(:\d+)?$/i,
-  /^http:\/\/127\.0\.0\.1(:\d+)?$/i,
-  /^chrome-extension:\/\/[a-z]{32}$/i,
-];
-
-function buildCorsHeaders(request) {
-  const origin = request.headers.get('Origin') || '';
-  const isAllowed =
-    origin && ALLOWED_ORIGIN_PATTERNS.some((pattern) => pattern.test(origin));
-
-  const headers = new Headers({
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    Vary: 'Origin',
-  });
-
-  if (isAllowed) {
-    headers.set('Access-Control-Allow-Origin', origin);
-    headers.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
-    headers.set(
-      'Access-Control-Allow-Headers',
-      'Authorization, Content-Type, X-Gemini-Key'
-    );
-    headers.set('Access-Control-Max-Age', '86400');
-  }
-
-  return headers;
-}
-
-function jsonResponse(request, payload, status = 200) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: buildCorsHeaders(request),
-  });
-}
-
-function base64UrlDecodeBytes(str) {
-  const base64 = str.replace(/-/g, '+').replace(/_/g, '/');
-  const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
-  const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
-function base64UrlEncodeBytes(bytes) {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function constantTimeEquals(a, b) {
-  const strA = String(a || '');
-  const strB = String(b || '');
-  if (strA.length !== strB.length) return false;
-  let diff = 0;
-  for (let i = 0; i < strA.length; i += 1) {
-    diff |= strA.charCodeAt(i) ^ strB.charCodeAt(i);
-  }
-  return diff === 0;
-}
-
-async function getProfileSecret(env) {
-  const envSecret = String(env.PROFILE_TOKEN_SECRET || '').trim();
-  if (envSecret) return envSecret;
-  if (!env.DB) return '';
-
-  const existing = await env.DB.prepare(
-    'SELECT value FROM _app_meta WHERE key = ?'
-  )
-    .bind(SECRET_META_KEY)
-    .first();
-
-  return existing && existing.value ? String(existing.value) : '';
-}
-
-async function signHmacSha256(signingInput, secret) {
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const sigBuffer = await crypto.subtle.sign(
-    'HMAC',
-    key,
-    encoder.encode(signingInput)
-  );
-  return base64UrlEncodeBytes(new Uint8Array(sigBuffer));
-}
-
-async function verifyProfileToken(token, env) {
-  const parts = String(token || '').trim().split('.');
-  if (parts.length !== 3 || parts[0] !== PROFILE_TOKEN_VERSION) {
-    return null;
-  }
-
-  const secret = await getProfileSecret(env);
-  if (!secret) return null;
-
-  const expectedSig = await signHmacSha256(`${parts[0]}.${parts[1]}`, secret);
-  if (!constantTimeEquals(parts[2], expectedSig)) {
-    return null;
-  }
-
-  try {
-    const json = new TextDecoder().decode(base64UrlDecodeBytes(parts[1]));
-    const payload = JSON.parse(json);
-    const email = String(payload?.email || '').trim().toLowerCase();
-    const expSec = Number(payload?.exp) || 0;
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (!email || !expSec || expSec <= nowSec) {
-      return null;
-    }
-    return { email, exp: expSec };
-  } catch {
-    return null;
-  }
-}
-
-async function verifyGoogleIdToken(idToken, env) {
-  const cleanToken = String(idToken || '').trim();
-  if (!cleanToken) return null;
-
-  const res = await fetch(
-    `${TOKEN_INFO_ENDPOINT}?id_token=${encodeURIComponent(cleanToken)}`
-  );
-  if (!res.ok) return null;
-
-  let info;
-  try {
-    info = await res.json();
-  } catch {
-    return null;
-  }
-
-  const emailVerified =
-    info.email_verified === true ||
-    String(info.email_verified || '').toLowerCase() === 'true';
-  const email = String(info.email || '').trim().toLowerCase();
-  if (!email || !emailVerified) return null;
-
-  const allowedClients = String(
-    env.ALLOWED_GOOGLE_CLIENT_IDS || env.VITE_GOOGLE_CLIENT_ID || ''
-  )
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-
-  if (allowedClients.length > 0) {
-    const aud = String(info.aud || '').trim();
-    const azp = String(info.azp || '').trim();
-    if (!allowedClients.includes(aud) && !(azp && allowedClients.includes(azp))) {
-      return null;
-    }
-  }
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  const expSec = Number(info.exp) || 0;
-  if (expSec && expSec <= nowSec) return null;
-
-  return { email, exp: expSec };
-}
-
-async function authenticateBearer(request, env) {
-  const authHeader = request.headers.get('Authorization') || '';
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  const token = match ? match[1].trim() : '';
-  if (!token) return null;
-
-  if (token.startsWith(`${PROFILE_TOKEN_VERSION}.`)) {
-    return await verifyProfileToken(token, env);
-  }
-  return await verifyGoogleIdToken(token, env);
-}
-
 async function sha256Hex(input) {
   const data = new TextEncoder().encode(String(input || ''));
   const hashBuffer = await crypto.subtle.digest('SHA-256', data);
@@ -226,10 +51,6 @@ async function sha256Hex(input) {
     hex += bytes[i].toString(16).padStart(2, '0');
   }
   return hex;
-}
-
-function getUtcDateString() {
-  return new Date().toISOString().slice(0, 10);
 }
 
 function normalizeWords(rawWords) {
@@ -497,10 +318,7 @@ async function incrementDailyUsage(env, userEmail, usageDate) {
 }
 
 export async function onRequestOptions(context) {
-  return new Response(null, {
-    status: 204,
-    headers: buildCorsHeaders(context.request),
-  });
+  return optionsResponse(context.request, AI_CORS_OPTIONS);
 }
 
 export async function onRequestPost(context) {
@@ -555,7 +373,7 @@ export async function onRequestPost(context) {
   if (byokKey) {
     const hasAuthHeader = Boolean(request.headers.get('Authorization'));
     if (hasAuthHeader) {
-      const identity = await authenticateBearer(request, env);
+      const identity = await verifyAuthToken(request, env);
       if (!identity?.email) {
         return jsonResponse(
           request,
@@ -590,7 +408,7 @@ export async function onRequestPost(context) {
   }
 
   // Server key path: require bearer authentication matching profile.js
-  const identity = await authenticateBearer(request, env);
+  const identity = await verifyAuthToken(request, env);
   if (!identity?.email) {
     return jsonResponse(
       request,
@@ -622,7 +440,7 @@ export async function onRequestPost(context) {
     }
   }
 
-  const usageDate = getUtcDateString();
+  const usageDate = getUtcTodayString();
   const usedToday = await getDailyUsage(env, identity.email, usageDate);
   if (usedToday >= DAILY_QUOTA_LIMIT) {
     return jsonResponse(

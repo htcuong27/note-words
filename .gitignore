@@ -17,6 +17,7 @@ coverage/
 *.local
 
 # Rust & Tauri macOS build outputs & local SQLite databases
+target/
 **/src-tauri/target/
 **/src-tauri/gen/schemas/
 *.dmg
@@ -44,6 +45,7 @@ coverage/
 .wrangler/
 .dev.vars
 .dev.vars.*
+!.dev.vars.example
 
 # Google Apps Script CLI (clasp) credentials & local script IDs
 .clasp.json
@@ -54,6 +56,8 @@ coverage/
 # =============================================================================
 logs/
 *.log
+__pycache__/
+*.pyc
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -96,6 +100,7 @@ CLAUDE.md
 CLAUDE.local.md
 .claude/
 GEMINI.md
+API.md
 .gemini/
 .cursor/
 .cursorrules
@@ -111,3 +116,4 @@ graphify-out/
 /.agents/skills/impeccable/
 /.agents/skills/motion/
 /.agents/skills/gsap/
+.impeccable/

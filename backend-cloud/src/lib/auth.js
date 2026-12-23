@@ -1,10 +1,9 @@
 /**
- * Shared auth & CORS utilities for Cloudflare Pages Functions (/api/profile, /api/sync).
+ * Shared auth utilities for NoteWords Cloudflare Worker.
  *
  * Supports:
  * - Google OAuth2 ID token verification via tokeninfo
  * - 30-day HMAC-SHA256 `nwp1` profileToken minting & verification
- * - Strict CORS allowlist for note-word.pages.dev, localhost, and Chrome Extension
  *
  * Never log tokens, secrets, or Authorization headers.
  */
@@ -13,42 +12,6 @@ const TOKEN_INFO_ENDPOINT = 'https://oauth2.googleapis.com/tokeninfo';
 export const PROFILE_TOKEN_VERSION = 'nwp1';
 export const PROFILE_TOKEN_TTL_SEC = 30 * 24 * 60 * 60; // 30 days
 const SECRET_META_KEY = 'profile_token_secret';
-
-export const ALLOWED_ORIGIN_PATTERNS = [
-  /^https:\/\/note-word\.pages\.dev$/i,
-  /^https:\/\/[a-z0-9-]+\.note-word\.pages\.dev$/i,
-  /^http:\/\/localhost(:\d+)?$/i,
-  /^http:\/\/127\.0\.0\.1(:\d+)?$/i,
-  /^chrome-extension:\/\/[a-z]{32}$/i,
-];
-
-export function buildCorsHeaders(request) {
-  const origin = request.headers.get('Origin') || '';
-  const isAllowed =
-    origin && ALLOWED_ORIGIN_PATTERNS.some((pattern) => pattern.test(origin));
-
-  const headers = new Headers({
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    Vary: 'Origin',
-  });
-
-  if (isAllowed) {
-    headers.set('Access-Control-Allow-Origin', origin);
-    headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
-    headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-    headers.set('Access-Control-Max-Age', '86400');
-  }
-
-  return headers;
-}
-
-export function jsonResponse(request, payload, status = 200) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: buildCorsHeaders(request),
-  });
-}
 
 function base64UrlEncodeBytes(bytes) {
   let binary = '';
@@ -80,9 +43,10 @@ function constantTimeEquals(a, b) {
   return diff === 0;
 }
 
-async function getOrCreateProfileSecret(env) {
+async function getProfileSecret(env, { createIfMissing = false } = {}) {
   const envSecret = String(env.PROFILE_TOKEN_SECRET || '').trim();
   if (envSecret) return envSecret;
+  if (!env.DB) return '';
 
   const existing = await env.DB.prepare(
     'SELECT value FROM _app_meta WHERE key = ?'
@@ -93,6 +57,8 @@ async function getOrCreateProfileSecret(env) {
   if (existing && existing.value) {
     return String(existing.value);
   }
+
+  if (!createIfMissing) return '';
 
   const randomBytes = new Uint8Array(32);
   crypto.getRandomValues(randomBytes);
@@ -142,7 +108,7 @@ export async function issueProfileToken(email, env) {
     new TextEncoder().encode(JSON.stringify(payload))
   );
   const signingInput = `${PROFILE_TOKEN_VERSION}.${payloadB64}`;
-  const secret = await getOrCreateProfileSecret(env);
+  const secret = await getProfileSecret(env, { createIfMissing: true });
   const sig = await signHmacSha256(signingInput, secret);
   return {
     token: `${signingInput}.${sig}`,
@@ -156,7 +122,9 @@ async function verifyProfileToken(token, env) {
     return null;
   }
 
-  const secret = await getOrCreateProfileSecret(env);
+  const secret = await getProfileSecret(env, { createIfMissing: false });
+  if (!secret) return null;
+
   const expectedSig = await signHmacSha256(`${parts[0]}.${parts[1]}`, secret);
   if (!constantTimeEquals(parts[2], expectedSig)) {
     return null;

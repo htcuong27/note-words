@@ -12,6 +12,7 @@ import {
   getValidAuthCredentials,
 } from './auth';
 import {
+  getD1Cursor,
   getD1Stats,
   isD1SyncActive,
   migrateGasWordsToD1,
@@ -164,6 +165,13 @@ export function patchCachedWord({ id, patch, lang = getCurrentLang(), url } = {}
 }
 
 export function getCachedDueWords({ lang = getCurrentLang(), url } = {}) {
+  if (isD1SyncActive()) {
+    const cursor = getD1Cursor(lang);
+    if (!cursor || (cursor.since <= 0 && cursor.words.length === 0)) {
+      return null;
+    }
+    return cursor.words.filter((w) => isWordDue(w));
+  }
   const baseUrl = url !== undefined ? String(url).trim() : getApiUrl();
   if (!baseUrl) return null;
   const entry = readWordsCache(buildCacheKey(baseUrl, lang));

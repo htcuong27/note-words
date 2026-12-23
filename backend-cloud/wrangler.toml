@@ -1,0 +1,14 @@
+name = "notewords-api"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+# Cloudflare D1 binding shared with the existing NoteWords database.
+[[d1_databases]]
+binding = "DB"
+database_name = "notewords-db"
+database_id = "fb9f1339-6c1c-423a-887f-91571da4a5d4"
+migrations_dir = "migrations"
+
+# One-way D1 -> Google Apps Script (Sheets) delta mirror every 6 hours.
+[triggers]
+crons = ["0 */6 * * *"]

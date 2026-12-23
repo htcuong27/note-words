@@ -2,10 +2,16 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
+const CLOUD_API_DEV_TARGET = process.env.VITE_CLOUD_API_BASE || 'http://localhost:8787';
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {
+      '/api/sync': { target: CLOUD_API_DEV_TARGET, changeOrigin: true },
+      '/api/profile': { target: CLOUD_API_DEV_TARGET, changeOrigin: true },
+      '/api/ai': { target: CLOUD_API_DEV_TARGET, changeOrigin: true },
+      '/api/mirror': { target: CLOUD_API_DEV_TARGET, changeOrigin: true },
       '/api/tts': {
         target: 'https://translate.google.com',
         changeOrigin: true,

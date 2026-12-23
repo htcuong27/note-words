@@ -1190,7 +1190,9 @@ impl LocalStore {
             .unwrap_or(0);
         let leeches = Self::query_leeches(&conn, lang).unwrap_or_default();
 
-        let is_cloud_connected = !config.gas_url.trim().is_empty() && session.is_some();
+        let is_cloud_connected = (!config.gas_url.trim().is_empty()
+            || config.sync_backend.eq_ignore_ascii_case("d1"))
+            && session.is_some();
 
         Ok(StorageStats {
             total_words: total_words.max(0) as usize,

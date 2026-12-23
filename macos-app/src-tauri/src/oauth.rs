@@ -7,7 +7,7 @@ use tokio::time::{timeout, Duration};
 use crate::models::AuthSession;
 
 pub const DEFAULT_OAUTH_LOOPBACK_PORT: u16 = 43821;
-pub const DEFAULT_PROFILE_API_URL: &str = "https://note-word.pages.dev/api/profile";
+pub const DEFAULT_PROFILE_API_URL: &str = "https://notewords-api.cuongzhuynh.workers.dev/api/profile";
 
 #[derive(Debug, Clone)]
 pub struct CloudUserProfile {
@@ -405,6 +405,22 @@ fn parse_cloud_profile_response(json_val: &Value) -> Option<CloudProfileResponse
     })
 }
 
+pub fn resolve_profile_api_url() -> String {
+    if let Ok(url) = std::env::var("NOTEWORDS_PROFILE_API_URL") {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Some(url) = option_env!("NOTEWORDS_PROFILE_API_URL") {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    DEFAULT_PROFILE_API_URL.to_string()
+}
+
 /// Fetch per-user GAS_WEB_APP_URL & preferences from Cloudflare D1 registry (/api/profile).
 /// Returns None on any network/backend unavailability (graceful fallback, matching web-app).
 pub async fn fetch_cloud_profile(
@@ -416,26 +432,65 @@ pub async fn fetch_cloud_profile(
     if bearer.is_empty() {
         return None;
     }
+    let fallback_endpoint = resolve_profile_api_url();
     let endpoint = profile_api_url
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_PROFILE_API_URL);
+        .unwrap_or(fallback_endpoint.as_str());
 
-    let resp = client
+    let resp = match client
         .get(endpoint)
         .header("Authorization", format!("Bearer {bearer}"))
         .send()
         .await
-        .ok()?;
+    {
+        Ok(r) => r,
+        Err(err) => {
+            crate::logger::log_warn(
+                "PROFILE",
+                format!(
+                    "GET /api/profile failed: {}",
+                    crate::gas_client::format_reqwest_error(&err)
+                ),
+            );
+            return None;
+        }
+    };
 
     if !resp.status().is_success() {
+        crate::logger::log_warn(
+            "PROFILE",
+            format!("GET /api/profile returned HTTP {}", resp.status()),
+        );
         return None;
     }
-    let json_val: Value = resp.json().await.ok()?;
+    let json_val: Value = match resp.json().await {
+        Ok(v) => v,
+        Err(err) => {
+            crate::logger::log_warn(
+                "PROFILE",
+                format!(
+                    "GET /api/profile invalid JSON: {}",
+                    crate::gas_client::format_reqwest_error(&err)
+                ),
+            );
+            return None;
+        }
+    };
     parse_cloud_profile_response(&json_val)
 }
 
+/// Normalize sync backend value to `"d1"` or `"gas"`.
+pub fn normalize_sync_backend(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case("d1") {
+        "d1"
+    } else {
+        "gas"
+    }
+}
+
 /// Persist per-user GAS_WEB_APP_URL & preferences to Cloudflare D1 registry (/api/profile).
+/// Empty `gas_url` is allowed when `sync_backend == "d1"`.
 /// Non-fatal if D1 or network is unavailable.
 pub async fn save_cloud_profile(
     client: &reqwest::Client,
@@ -443,34 +498,66 @@ pub async fn save_cloud_profile(
     gas_url: &str,
     default_lang: &str,
     ui_lang: &str,
+    sync_backend: &str,
     profile_api_url: Option<&str>,
 ) -> Option<CloudProfileResponse> {
     let bearer = bearer_token.trim();
     let clean_gas_url = gas_url.trim();
-    if bearer.is_empty() || clean_gas_url.is_empty() {
+    let clean_sync_backend = normalize_sync_backend(sync_backend);
+    if bearer.is_empty() || (clean_gas_url.is_empty() && clean_sync_backend != "d1") {
         return None;
     }
+    let fallback_endpoint = resolve_profile_api_url();
     let endpoint = profile_api_url
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_PROFILE_API_URL);
+        .unwrap_or(fallback_endpoint.as_str());
 
-    let resp = client
+    let resp = match client
         .put(endpoint)
         .header("Authorization", format!("Bearer {bearer}"))
         .json(&json!({
             "gasUrl": clean_gas_url,
             "defaultLang": if default_lang.trim().is_empty() { "English" } else { default_lang.trim() },
             "uiLang": if ui_lang == "en" { "en" } else { "vi" },
+            "syncBackend": clean_sync_backend,
         }))
         .send()
         .await
-        .ok()?;
+    {
+        Ok(r) => r,
+        Err(err) => {
+            crate::logger::log_warn(
+                "PROFILE",
+                format!(
+                    "PUT /api/profile failed: {}",
+                    crate::gas_client::format_reqwest_error(&err)
+                ),
+            );
+            return None;
+        }
+    };
 
     if !resp.status().is_success() {
+        crate::logger::log_warn(
+            "PROFILE",
+            format!("PUT /api/profile returned HTTP {}", resp.status()),
+        );
         return None;
     }
-    let json_val: Value = resp.json().await.ok()?;
+    let json_val: Value = match resp.json().await {
+        Ok(v) => v,
+        Err(err) => {
+            crate::logger::log_warn(
+                "PROFILE",
+                format!(
+                    "PUT /api/profile invalid JSON: {}",
+                    crate::gas_client::format_reqwest_error(&err)
+                ),
+            );
+            return None;
+        }
+    };
     parse_cloud_profile_response(&json_val)
 }
 
@@ -514,5 +601,38 @@ mod tests {
         assert_eq!(session.session_token, token);
         assert_eq!(session.email, "alice@example.com");
         assert!(!session.should_renew());
+    }
+
+    #[test]
+    fn parses_cloud_profile_with_d1_backend_and_empty_gas_url() {
+        let payload = json!({
+            "ok": true,
+            "email": "User@Example.com",
+            "profileToken": "pt_123",
+            "profileExp": 4_102_444_800i64,
+            "profile": {
+                "gasUrl": "",
+                "defaultLang": "Japanese",
+                "uiLang": "en",
+                "syncBackend": "d1"
+            }
+        });
+        let parsed = parse_cloud_profile_response(&payload).unwrap();
+        assert_eq!(parsed.email, "user@example.com");
+        assert_eq!(parsed.profile_token, "pt_123");
+        assert_eq!(parsed.profile_exp, 4_102_444_800i64);
+        let profile = parsed.profile.unwrap();
+        assert_eq!(profile.gas_url, "");
+        assert_eq!(profile.default_lang, "Japanese");
+        assert_eq!(profile.ui_lang, "en");
+        assert_eq!(profile.sync_backend, "d1");
+    }
+
+    #[test]
+    fn normalizes_sync_backend() {
+        assert_eq!(normalize_sync_backend("d1"), "d1");
+        assert_eq!(normalize_sync_backend(" D1 "), "d1");
+        assert_eq!(normalize_sync_backend("gas"), "gas");
+        assert_eq!(normalize_sync_backend(""), "gas");
     }
 }

@@ -12,6 +12,7 @@
   ],
   "host_permissions": [
     "https://note-word.pages.dev/*",
+    "https://notewords-api.cuongzhuynh.workers.dev/*",
     "https://script.google.com/*",
     "https://script.googleusercontent.com/*",
     "https://accounts.google.com/*",
@@ -49,8 +50,12 @@
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ]

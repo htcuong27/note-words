@@ -15,6 +15,7 @@ import {
   hasAuthToken,
   hasD1Token,
   normalizeSyncBackend,
+  pullAndApplyCloudProfile,
   saveCloudProfile,
   setGasUrlForEmail,
   signInWithGoogle,
@@ -35,7 +36,7 @@ const QUICK_RETRY_DELAY_MS = 1200;
 const MAX_PENDING_SAVES = 100;
 const MAX_RETRY_ATTEMPTS = 10;
 
-const DEFAULT_SYNC_API_URL = 'https://note-word.pages.dev/api/sync';
+const DEFAULT_SYNC_API_URL = 'https://notewords-api.cuongzhuynh.workers.dev/api/sync';
 const D1_SYNC_CURSOR_KEY = 'D1_SYNC_CURSOR';
 const D1_WORDS_CACHE_KEY = 'D1_WORDS_CACHE';
 const D1_MAX_OPS_PER_BATCH = 100;
@@ -108,10 +109,13 @@ function buildAuthPayload(authSession) {
 
 function getSyncApiUrl() {
   try {
-    return (
-      String(import.meta.env?.VITE_SYNC_API_URL || '').trim() ||
-      DEFAULT_SYNC_API_URL
-    );
+    const explicit = String(import.meta.env?.VITE_SYNC_API_URL || '').trim();
+    if (explicit) return explicit;
+    const base = String(import.meta.env?.VITE_CLOUD_API_BASE || '')
+      .trim()
+      .replace(/\/+$/, '');
+    if (base) return `${base}/api/sync`;
+    return DEFAULT_SYNC_API_URL;
   } catch {
     return DEFAULT_SYNC_API_URL;
   }
@@ -1771,13 +1775,15 @@ async function handleSyncDueWordsFromWeb(payload) {
     const stored = await chrome.storage.sync.get([
       'GAS_WEB_APP_URL',
       'NOTE_WORD_LANG',
+      SYNC_BACKEND_KEY,
     ]);
+    const syncBackend = normalizeSyncBackend(stored[SYNC_BACKEND_KEY]);
     const extGasUrl = normalizeGasUrl(stored.GAS_WEB_APP_URL);
     const extSheetLang =
       String(stored.NOTE_WORD_LANG || DEFAULT_SHEET_LANG).trim() ||
       DEFAULT_SHEET_LANG;
 
-    if (!extGasUrl) {
+    if (syncBackend !== 'd1' && !extGasUrl) {
       return { ok: false, code: 'MISSING_URL' };
     }
 
@@ -1793,7 +1799,7 @@ async function handleSyncDueWordsFromWeb(payload) {
     const webEmail = String(payload?.userEmail || '').trim().toLowerCase();
 
     const matchesConfig =
-      (!webGasUrl || webGasUrl === extGasUrl) &&
+      (syncBackend === 'd1' || !webGasUrl || webGasUrl === extGasUrl) &&
       webSheetLang === extSheetLang &&
       Boolean(webEmail && webEmail === authSession.email);
 
@@ -1802,7 +1808,11 @@ async function handleSyncDueWordsFromWeb(payload) {
     }
 
     if (Array.isArray(payload?.dueWords)) {
-      const cacheKey = buildCacheKey(extGasUrl, extSheetLang, authSession.email);
+      const cacheKey = buildCacheKey(
+        syncBackend === 'd1' ? 'd1' : extGasUrl,
+        extSheetLang,
+        authSession.email
+      );
       const todayStr = getTodayDateString();
       const updatedAt = Date.now();
       await chrome.storage.local.set({
@@ -1831,6 +1841,7 @@ async function handleSyncDueWordsFromWeb(payload) {
 chrome.runtime.onInstalled.addListener(async () => {
   await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 15 });
   await setupContextMenu();
+  await pullAndApplyCloudProfile();
   await flushPendingWordSaves();
   await flushPendingReviewUpdates();
   await fetchAndSyncDueWords({ force: false });
@@ -1839,6 +1850,7 @@ chrome.runtime.onInstalled.addListener(async () => {
 chrome.runtime.onStartup.addListener(async () => {
   await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 15 });
   await setupContextMenu();
+  await pullAndApplyCloudProfile();
   await flushPendingWordSaves();
   await flushPendingReviewUpdates();
   await fetchAndSyncDueWords({ force: false });
@@ -1846,6 +1858,7 @@ chrome.runtime.onStartup.addListener(async () => {
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === ALARM_NAME) {
+    await pullAndApplyCloudProfile();
     await flushPendingWordSaves();
     await flushPendingReviewUpdates();
     await fetchAndSyncDueWords({ force: true });
@@ -2118,6 +2131,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === 'REFRESH_DUE_WORDS') {
     (async () => {
       if (message.force) {
+        await pullAndApplyCloudProfile();
         await flushPendingWordSaves();
         await flushPendingReviewUpdates();
       }
@@ -2223,7 +2237,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     (async () => {
       const stored = await chrome.storage.sync.get(['GAS_WEB_APP_URL']);
       const gasUrl = normalizeGasUrl(stored.GAS_WEB_APP_URL);
-      const session = await ensureFreshAuthSession(gasUrl);
+      let session = await ensureFreshAuthSession(gasUrl);
+      if (session) {
+        const pullRes = await pullAndApplyCloudProfile({ session });
+        if (pullRes?.session) {
+          session = pullRes.session;
+        }
+      }
       sendResponse({ ok: true, session });
     })();
     return true;

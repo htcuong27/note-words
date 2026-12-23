@@ -289,7 +289,7 @@ function expandWordForms(baseLower) {
   return forms;
 }
 
-function buildWordIndex(words, scope) {
+function buildWordIndex(words, scope, dismissedIds, dismissedWords) {
   const exactMap = new Map();
   if (!Array.isArray(words)) return { map: exactMap, regex: null };
 
@@ -299,11 +299,19 @@ function buildWordIndex(words, scope) {
     if (!raw || raw.length < MIN_WORD_LENGTH) continue;
     if (!/^[a-zA-Z][a-zA-Z\s'-]*$/.test(raw)) continue;
 
+    const itemId = item?.id != null && item.id !== '' ? String(item.id) : '';
+    const key = raw.toLowerCase();
+    if (
+      (itemId && dismissedIds?.has(itemId)) ||
+      dismissedWords?.has(key)
+    ) {
+      continue;
+    }
+
     const due = isDueWord(item);
     const leech = isLeechWord(item);
     if (scope === 'due_only' && !due && !leech) continue;
 
-    const key = raw.toLowerCase();
     if (exactMap.has(key)) continue;
 
     const kind = leech ? 'leech' : due ? 'due' : 'saved';
@@ -397,6 +405,96 @@ export function createWebHighlighter({
   let markElements = [];
   // Map wordId -> item for fallback delegation
   const wordById = new Map();
+  // Words already studied/reviewed in this page session stay un-underlined
+  // even after cache refreshes, in "all" scope, or for leech words.
+  const dismissedIds = new Set();
+  const dismissedWords = new Set();
+
+  function isDismissedItem(item) {
+    if (!item) return false;
+    const id = item.id != null && item.id !== '' ? String(item.id) : '';
+    if (id && dismissedIds.has(id)) return true;
+    const wordKey = String(item.word || '').trim().toLowerCase();
+    if (wordKey && dismissedWords.has(wordKey)) return true;
+    return false;
+  }
+
+  function pruneActiveHighlights() {
+    if (hoverTimer !== null) {
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
+    lastHoverKey = '';
+
+    if (rangeEntries.length > 0 && supportsCssHighlights()) {
+      const nextHits = [];
+      const dueRanges = [];
+      const leechRanges = [];
+      const savedRanges = [];
+
+      for (let i = 0; i < rangeEntries.length; i += 1) {
+        const hit = rangeEntries[i];
+        if (isDismissedItem(hit.entry?.item)) continue;
+        nextHits.push(hit);
+        if (hit.entry.kind === 'leech') {
+          leechRanges.push(hit.range);
+        } else if (hit.entry.kind === 'due') {
+          dueRanges.push(hit.range);
+        } else {
+          savedRanges.push(hit.range);
+        }
+      }
+
+      rangeEntries = nextHits;
+      try {
+        if (dueRanges.length > 0) {
+          CSS.highlights.set(HL_DUE, new Highlight(...dueRanges));
+        } else {
+          CSS.highlights.delete(HL_DUE);
+        }
+        if (leechRanges.length > 0) {
+          CSS.highlights.set(HL_LEECH, new Highlight(...leechRanges));
+        } else {
+          CSS.highlights.delete(HL_LEECH);
+        }
+        if (savedRanges.length > 0) {
+          CSS.highlights.set(HL_SAVED, new Highlight(...savedRanges));
+        } else {
+          CSS.highlights.delete(HL_SAVED);
+        }
+      } catch {
+        // Ignore API errors
+      }
+    }
+
+    if (markElements.length > 0) {
+      isApplying = true;
+      try {
+        const remainingMarks = [];
+        for (let i = 0; i < markElements.length; i += 1) {
+          const mark = markElements[i];
+          const id = mark?.dataset?.nwWordId || '';
+          const entry = wordById.get(id);
+          if (isDismissedItem(entry?.item)) {
+            wordById.delete(id);
+            if (mark && mark.parentNode) {
+              const parent = mark.parentNode;
+              const text = document.createTextNode(mark.textContent || '');
+              parent.replaceChild(text, mark);
+              if (typeof parent.normalize === 'function') {
+                parent.normalize();
+              }
+            }
+          } else {
+            remainingMarks.push(mark);
+          }
+        }
+        markElements = remainingMarks;
+      } finally {
+        isApplying = false;
+      }
+    }
+  }
 
   function clearCssHighlights() {
     if (!supportsCssHighlights()) return;
@@ -653,7 +751,7 @@ export function createWebHighlighter({
     if (!enabled || !document.body) return;
     if (typeof isSuppressed === 'function' && isSuppressed()) return;
 
-    const { map, regex } = buildWordIndex(words, scope);
+    const { map, regex } = buildWordIndex(words, scope, dismissedIds, dismissedWords);
     if (!regex || map.size === 0) return;
 
     const textNodes = collectSafeTextNodes(document.body);
@@ -819,12 +917,24 @@ export function createWebHighlighter({
         refresh();
       }
     },
-    removeWord(wordId) {
-      if (!wordId) return;
-      words = words.filter((w) => w.id !== wordId);
-      if (enabled) {
-        refresh();
-      }
+    removeWord(wordIdOrItem) {
+      if (!wordIdOrItem) return;
+      const isObj = typeof wordIdOrItem === 'object';
+      const id = isObj
+        ? wordIdOrItem.id != null && wordIdOrItem.id !== ''
+          ? String(wordIdOrItem.id)
+          : ''
+        : String(wordIdOrItem).trim();
+      const wordKey = isObj
+        ? String(wordIdOrItem.word || '').trim().toLowerCase()
+        : '';
+
+      if (!id && !wordKey) return;
+      if (id) dismissedIds.add(id);
+      if (wordKey) dismissedWords.add(wordKey);
+
+      words = words.filter((w) => !isDismissedItem(w));
+      pruneActiveHighlights();
     },
     refresh,
     clear,

@@ -1867,3 +1867,161 @@ function handleExportData(lang, payload, userEmail) {
     data: null,
   };
 }
+
+/**
+ * Constant-time string comparison for MIRROR_SECRET verification.
+ */
+function constantTimeEqualStrings(a, b) {
+  const strA = String(a || "");
+  const strB = String(b || "");
+  if (!strA || strA.length !== strB.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < strA.length; i++) {
+    diff |= strA.charCodeAt(i) ^ strB.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/**
+ * Authorize & execute one-way D1 -> Google Sheets mirror upsert.
+ * Accepts either:
+ *   1. `mirrorSecret` matching Script Property `MIRROR_SECRET` (for background Cron Trigger)
+ *   2. Normal `idToken` / `sessionToken` via `authenticateRequest(payload)` (for manual calls)
+ */
+function handleMirrorUpsertRequest(payload) {
+  const providedSecret = String((payload && payload.mirrorSecret) || "").trim();
+  const configuredSecret = String(getScriptProp("MIRROR_SECRET") || "").trim();
+  let ownerEmail = "";
+
+  if (providedSecret) {
+    if (!configuredSecret || !constantTimeEqualStrings(providedSecret, configuredSecret)) {
+      throw createAuthError("UNAUTHORIZED", "Invalid MIRROR_SECRET.");
+    }
+    ownerEmail = String((payload && payload.ownerEmail) || "")
+      .trim()
+      .toLowerCase();
+    if (!ownerEmail) {
+      throw createAuthError("BAD_REQUEST", "ownerEmail is required for MIRROR_UPSERT.");
+    }
+  } else {
+    const user = authenticateRequest(payload);
+    ownerEmail = String(user.email || "").trim().toLowerCase();
+  }
+
+  const lang = sanitizeSheetName((payload && payload.lang) || DEFAULT_LANG);
+  const upserted = Array.isArray(payload && payload.upserted) ? payload.upserted : [];
+  const deletedIds = Array.isArray(payload && payload.deletedIds) ? payload.deletedIds : [];
+
+  if (upserted.length > MAX_BATCH_SYNC_OPS || deletedIds.length > MAX_BATCH_SYNC_OPS) {
+    throw createAuthError(
+      "BAD_REQUEST",
+      "At most " + MAX_BATCH_SYNC_OPS + " items per array are allowed in MIRROR_UPSERT.",
+    );
+  }
+
+  const serverIso = new Date().toISOString();
+
+  return withScriptLock(function () {
+    const sheet = getOrCreateSheet(lang);
+    const lastRow = sheet.getLastRow();
+    const rowIndexById = {};
+    let existingValues = [];
+
+    if (lastRow > 1) {
+      existingValues = sheet
+        .getRange(2, 1, lastRow - 1, SHEET_HEADERS.length)
+        .getValues();
+      for (let i = 0; i < existingValues.length; i++) {
+        const id = String(existingValues[i][0] || "").trim();
+        if (id) {
+          rowIndexById[id] = i;
+        }
+      }
+    }
+
+    const updatedIndexes = {};
+    const rowsToAppend = [];
+    let upsertedCount = 0;
+    let deletedCount = 0;
+
+    for (let i = 0; i < upserted.length; i++) {
+      const item = upserted[i];
+      if (!item || typeof item !== "object") continue;
+      const id = String(item.id || "").trim();
+      const word = cleanWordText(item.word);
+      if (!id || !word) continue;
+
+      const rowObj = {
+        id: id,
+        word: word,
+        meaning: String(item.meaning || "").trim(),
+        context: String(item.context || "").trim(),
+        sourceUrl: String(item.sourceUrl || "").trim(),
+        createdAt: formatIsoOrString(item.createdAt) || serverIso,
+        repetition: Math.max(0, Math.floor(Number(item.repetition) || 0)),
+        interval: Math.max(0, Math.round(Number(item.interval) || 0)),
+        easeFactor:
+          Number.isFinite(Number(item.easeFactor)) && Number(item.easeFactor) >= 1.3
+            ? Math.round(Number(item.easeFactor) * 100) / 100
+            : DEFAULT_SM2.easeFactor,
+        nextReviewDate: formatDateOnly(item.nextReviewDate) || getTodayDateString(),
+        lastReviewedAt: formatIsoOrString(item.lastReviewedAt),
+        phonetic: String(item.phonetic || "").trim(),
+        ownerEmail: ownerEmail,
+        partOfSpeech: normalizePartOfSpeech(item.partOfSpeech),
+        updatedAt: formatIsoOrString(item.updatedAt) || serverIso,
+        deletedAt: "",
+        tags: normalizeTags(item.tags),
+      };
+
+      const serialized = objectToRow(rowObj);
+      if (Object.prototype.hasOwnProperty.call(rowIndexById, id)) {
+        const idx = rowIndexById[id];
+        existingValues[idx] = serialized;
+        updatedIndexes[idx] = true;
+      } else {
+        rowIndexById[id] = existingValues.length + rowsToAppend.length;
+        rowsToAppend.push(serialized);
+      }
+      upsertedCount++;
+    }
+
+    for (let j = 0; j < deletedIds.length; j++) {
+      const delId = String(deletedIds[j] || "").trim();
+      if (!delId || !Object.prototype.hasOwnProperty.call(rowIndexById, delId)) {
+        continue;
+      }
+      const idx = rowIndexById[delId];
+      if (idx < existingValues.length) {
+        existingValues[idx][14] = serverIso; // updatedAt
+        existingValues[idx][15] = serverIso; // deletedAt
+        updatedIndexes[idx] = true;
+        deletedCount++;
+      }
+    }
+
+    if (Object.keys(updatedIndexes).length > 0 && existingValues.length > 0) {
+      sheet
+        .getRange(2, 1, existingValues.length, SHEET_HEADERS.length)
+        .setValues(existingValues);
+      formatDateColumnsAsTextForRange(sheet, 2, existingValues.length);
+    }
+
+    if (rowsToAppend.length > 0) {
+      const startRow = sheet.getLastRow() + 1;
+      sheet
+        .getRange(startRow, 1, rowsToAppend.length, SHEET_HEADERS.length)
+        .setValues(rowsToAppend);
+      formatDateColumnsAsTextForRange(sheet, startRow, rowsToAppend.length);
+    }
+
+    return {
+      lang: lang,
+      upsertedCount: upsertedCount,
+      deletedCount: deletedCount,
+      serverTime: Date.now(),
+    };
+  });
+}

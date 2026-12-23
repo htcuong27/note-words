@@ -6,6 +6,7 @@
  */
 
 import { getAuthSession } from './auth';
+import { cloudApiUrl } from './cloudApi';
 import { getSm2Mode, getTodayDateString, isWordDue } from './sm2';
 
 export const D1_STORAGE_KEYS = {
@@ -13,7 +14,8 @@ export const D1_STORAGE_KEYS = {
   CURSOR_MAP: 'NOTE_WORD_D1_CURSOR_V1',
 };
 
-const SYNC_ENDPOINT = '/api/sync';
+const SYNC_ENDPOINT = cloudApiUrl('/api/sync');
+const MIRROR_ENDPOINT = cloudApiUrl('/api/mirror');
 const MIGRATE_CHUNK_SIZE = 50;
 
 export function getSyncBackend() {
@@ -245,6 +247,29 @@ export async function pushD1Delete({ id, lang = 'English', keepalive = false }) 
   };
   await syncD1({ lang, ops: [op], keepalive });
   return id;
+}
+
+export async function getMirrorStatus() {
+  return fetchD1Json(`${MIRROR_ENDPOINT}?action=STATUS`, {
+    method: 'GET',
+  });
+}
+
+export async function triggerGasMirror({
+  mirrorSecret,
+  idToken,
+  sessionToken,
+  forceFull = false,
+} = {}) {
+  const body = { forceFull: Boolean(forceFull) };
+  if (mirrorSecret) body.mirrorSecret = String(mirrorSecret).trim();
+  if (sessionToken) body.sessionToken = String(sessionToken).trim();
+  if (idToken) body.idToken = String(idToken).trim();
+
+  return fetchD1Json(MIRROR_ENDPOINT, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
 }
 
 export async function getD1Stats({ lang = 'English', days = 90 } = {}) {

@@ -10,9 +10,10 @@
  */
 
 import { getAuthSession } from './auth.js';
+import { cloudApiUrl } from './cloudApi.js';
 
 export const AI_CONFIG_STORAGE_KEY = 'NOTE_WORD_AI_CONFIG_V1';
-const AI_ENDPOINT = '/api/ai';
+const AI_ENDPOINT = cloudApiUrl('/api/ai');
 const FREE_DICT_BASE_URL = 'https://api.dictionaryapi.dev/api/v2/entries/en';
 const VALID_MODES = new Set(['auto', 'byok', 'off']);
 const VALID_LEVELS = new Set(['B1', 'B2', 'C1']);

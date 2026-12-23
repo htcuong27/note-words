@@ -10,12 +10,8 @@
  *   - OPTIONS           : CORS preflight for Chrome Extension & local dev
  */
 
-import {
-  buildCorsHeaders,
-  issueProfileToken,
-  jsonResponse,
-  verifyAuthToken,
-} from '../_shared/auth.js';
+import { issueProfileToken, verifyAuthToken } from '../lib/auth.js';
+import { jsonResponse, optionsResponse } from '../lib/http.js';
 
 const GAS_EXEC_PATTERN =
   /^https:\/\/script\.google\.com\/macros\/(u\/\d+\/)?s\/[^/]+\/exec(\?.*)?$/i;
@@ -43,10 +39,7 @@ function normalizeSyncBackend(raw) {
 }
 
 export async function onRequestOptions(context) {
-  return new Response(null, {
-    status: 204,
-    headers: buildCorsHeaders(context.request),
-  });
+  return optionsResponse(context.request);
 }
 
 export async function onRequestGet(context) {
@@ -78,7 +71,10 @@ export async function onRequestGet(context) {
   }
 
   const row = await env.DB.prepare(
-    'SELECT email, gas_url, default_lang, ui_lang, sync_backend, updated_at FROM user_profiles WHERE email = ?'
+    `SELECT email, gas_url, default_lang, ui_lang, sync_backend, updated_at,
+            gas_mirror_enabled, last_gas_sync_at, last_gas_sync_status,
+            last_gas_sync_error, gas_mirror_secret
+     FROM user_profiles WHERE email = ?`
   )
     .bind(identity.email)
     .first();
@@ -95,6 +91,11 @@ export async function onRequestGet(context) {
           uiLang: row.ui_lang === 'en' ? 'en' : 'vi',
           syncBackend: row.sync_backend === 'd1' ? 'd1' : 'gas',
           updatedAt: Number(row.updated_at) || 0,
+          gasMirrorEnabled: Number(row.gas_mirror_enabled) !== 0,
+          hasGasMirrorSecret: Boolean(String(row.gas_mirror_secret || '').trim()),
+          lastGasSyncAt: Number(row.last_gas_sync_at) || 0,
+          lastGasSyncStatus: String(row.last_gas_sync_status || ''),
+          lastGasSyncError: String(row.last_gas_sync_error || ''),
         }
       : null,
     profileToken: minted.token,
@@ -170,7 +171,9 @@ export async function onRequestPut(context) {
   }
 
   const existing = await env.DB.prepare(
-    'SELECT sync_backend FROM user_profiles WHERE email = ?'
+    `SELECT sync_backend, gas_mirror_enabled, gas_mirror_secret,
+            last_gas_sync_at, last_gas_sync_status, last_gas_sync_error
+     FROM user_profiles WHERE email = ?`
   )
     .bind(identity.email)
     .first();
@@ -180,19 +183,47 @@ export async function onRequestPut(context) {
   const defaultLang =
     String(body?.defaultLang || 'English').trim().slice(0, 50) || 'English';
   const uiLang = body?.uiLang === 'en' ? 'en' : 'vi';
+  const gasMirrorEnabled =
+    typeof body?.gasMirrorEnabled === 'boolean'
+      ? body.gasMirrorEnabled
+        ? 1
+        : 0
+      : existing
+        ? Number(existing.gas_mirror_enabled) !== 0
+          ? 1
+          : 0
+        : 1;
+  const gasMirrorSecret =
+    typeof body?.gasMirrorSecret === 'string'
+      ? body.gasMirrorSecret.trim().slice(0, 256)
+      : String(existing?.gas_mirror_secret || '');
   const updatedAt = Date.now();
 
   await env.DB.prepare(
-    `INSERT INTO user_profiles (email, gas_url, default_lang, ui_lang, sync_backend, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO user_profiles (
+       email, gas_url, default_lang, ui_lang, sync_backend,
+       gas_mirror_enabled, gas_mirror_secret, updated_at
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(email) DO UPDATE SET
        gas_url = excluded.gas_url,
        default_lang = excluded.default_lang,
        ui_lang = excluded.ui_lang,
        sync_backend = excluded.sync_backend,
+       gas_mirror_enabled = excluded.gas_mirror_enabled,
+       gas_mirror_secret = excluded.gas_mirror_secret,
        updated_at = excluded.updated_at`
   )
-    .bind(identity.email, gasUrl, defaultLang, uiLang, syncBackend, updatedAt)
+    .bind(
+      identity.email,
+      gasUrl,
+      defaultLang,
+      uiLang,
+      syncBackend,
+      gasMirrorEnabled,
+      gasMirrorSecret,
+      updatedAt
+    )
     .run();
 
   const minted = await issueProfileToken(identity.email, env);
@@ -206,6 +237,11 @@ export async function onRequestPut(context) {
       uiLang,
       syncBackend,
       updatedAt,
+      gasMirrorEnabled: gasMirrorEnabled === 1,
+      hasGasMirrorSecret: Boolean(gasMirrorSecret),
+      lastGasSyncAt: Number(existing?.last_gas_sync_at) || 0,
+      lastGasSyncStatus: String(existing?.last_gas_sync_status || ''),
+      lastGasSyncError: String(existing?.last_gas_sync_error || ''),
     },
     profileToken: minted.token,
     profileExp: minted.exp,

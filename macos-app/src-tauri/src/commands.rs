@@ -49,6 +49,115 @@ pub(crate) fn refresh_tray(app: &AppHandle, store: &LocalStore, lang: &str) {
     }
 }
 
+fn pick_profile_bearer(session: &AuthSession) -> String {
+    if !session.profile_token.trim().is_empty() {
+        session.profile_token.trim().to_string()
+    } else {
+        session.id_token.trim().to_string()
+    }
+}
+
+async fn push_cloud_profile(
+    store: &LocalStore,
+    http: &reqwest::Client,
+    config: &AppConfig,
+    profile_api_url: Option<&str>,
+) {
+    let Ok(Some(mut session)) = store.get_auth_session() else {
+        return;
+    };
+    let bearer = pick_profile_bearer(&session);
+    if bearer.is_empty() {
+        return;
+    }
+    let sync_backend = oauth::normalize_sync_backend(&config.sync_backend);
+    if config.gas_url.trim().is_empty() && sync_backend != "d1" {
+        return;
+    }
+    if let Some(synced) = oauth::save_cloud_profile(
+        http,
+        &bearer,
+        &config.gas_url,
+        &config.lang,
+        &config.ui_lang,
+        sync_backend,
+        profile_api_url,
+    )
+    .await
+    {
+        if !synced.profile_token.is_empty() {
+            session.profile_token = synced.profile_token;
+            session.profile_exp = synced.profile_exp;
+            let _ = store.save_auth_session(&session);
+        }
+    }
+}
+
+async fn pull_cloud_profile_into_state(
+    store: &LocalStore,
+    http: &reqwest::Client,
+    config: &mut AppConfig,
+    profile_api_url: Option<&str>,
+) -> (bool, Option<AuthSession>) {
+    let Ok(Some(mut session)) = store.get_auth_session() else {
+        return (false, None);
+    };
+    let bearer = pick_profile_bearer(&session);
+    if bearer.is_empty() {
+        return (false, Some(session));
+    }
+
+    let Some(cloud) = oauth::fetch_cloud_profile(http, &bearer, profile_api_url).await else {
+        return (false, Some(session));
+    };
+
+    let mut session_changed = false;
+    if !cloud.email.is_empty() && cloud.email != session.email {
+        session.email = cloud.email;
+        session_changed = true;
+    }
+    if !cloud.profile_token.is_empty()
+        && (cloud.profile_token != session.profile_token
+            || cloud.profile_exp != session.profile_exp)
+    {
+        session.profile_token = cloud.profile_token;
+        session.profile_exp = cloud.profile_exp;
+        session_changed = true;
+    }
+    if session_changed {
+        let _ = store.save_auth_session(&session);
+    }
+
+    let mut lang_changed = false;
+    let mut config_changed = false;
+    if let Some(p) = cloud.profile {
+        if !p.gas_url.is_empty() && p.gas_url != config.gas_url {
+            config.gas_url = p.gas_url;
+            config_changed = true;
+        }
+        if !p.default_lang.is_empty() && p.default_lang != config.lang {
+            config.lang = p.default_lang;
+            lang_changed = true;
+            config_changed = true;
+        }
+        if (p.ui_lang == "en" || p.ui_lang == "vi") && p.ui_lang != config.ui_lang {
+            config.ui_lang = p.ui_lang;
+            config_changed = true;
+        }
+        if (p.sync_backend == "d1" || p.sync_backend == "gas")
+            && p.sync_backend != config.sync_backend
+        {
+            config.sync_backend = p.sync_backend;
+            config_changed = true;
+        }
+    }
+    if config_changed {
+        let _ = store.save_config(config);
+    }
+
+    (lang_changed, Some(session))
+}
+
 #[tauri::command]
 pub fn get_app_state(services: State<'_, AppServices>) -> Result<AppStateSnapshot, String> {
     let mut config = services.store.get_config()?;
@@ -114,10 +223,30 @@ pub fn save_config(
         .unwrap_or_else(crate::models::default_reminder_time);
     normalized.launch_at_login = system::is_launch_at_login_enabled();
 
+    let prev_config = services.store.get_config().ok();
     services.store.save_config(&normalized)?;
     refresh_tray(&app, &services.store, &normalized.lang);
 
+    let profile_fields_changed = match prev_config {
+        Some(ref prev) => {
+            prev.sync_backend != normalized.sync_backend
+                || prev.gas_url != normalized.gas_url
+                || prev.lang != normalized.lang
+                || prev.ui_lang != normalized.ui_lang
+        }
+        None => true,
+    };
+
     let auth_session = services.store.get_auth_session()?;
+    if profile_fields_changed && auth_session.is_some() {
+        let bg_store = Arc::clone(&services.store);
+        let bg_http = services.http.clone();
+        let bg_cfg = normalized.clone();
+        tauri::async_runtime::spawn(async move {
+            push_cloud_profile(&bg_store, &bg_http, &bg_cfg, None).await;
+        });
+    }
+
     let stats = services.store.get_stats(&normalized.lang)?;
     Ok(AppStateSnapshot {
         config: normalized,
@@ -824,6 +953,11 @@ pub async fn run_sync_with_cloud(
     let _sync_guard = services.sync_lock.lock().await;
 
     let mut config = services.store.get_config()?;
+    let (lang_changed, _) =
+        pull_cloud_profile_into_state(&services.store, &services.http, &mut config, None).await;
+    if lang_changed {
+        refresh_tray(app, &services.store, &config.lang);
+    }
     let lang = config.lang.clone();
 
     if config.sync_backend.eq_ignore_ascii_case("d1") {
@@ -1282,6 +1416,9 @@ pub async fn sign_in_with_token(
                 if p.ui_lang == "en" || p.ui_lang == "vi" {
                     config.ui_lang = p.ui_lang;
                 }
+                if p.sync_backend == "d1" || p.sync_backend == "gas" {
+                    config.sync_backend = p.sync_backend;
+                }
             }
         }
     }
@@ -1348,6 +1485,9 @@ pub async fn sign_in_with_google_oauth(
             if p.ui_lang == "en" || p.ui_lang == "vi" {
                 config.ui_lang = p.ui_lang.clone();
             }
+            if p.sync_backend == "d1" || p.sync_backend == "gas" {
+                config.sync_backend = p.sync_backend.clone();
+            }
         }
     }
 
@@ -1373,6 +1513,7 @@ pub async fn sign_in_with_google_oauth(
                 &resolved_url,
                 &config.lang,
                 &config.ui_lang,
+                &config.sync_backend,
                 profile_api_url.as_deref(),
             )
             .await
@@ -1416,11 +1557,7 @@ pub async fn complete_gas_setup(
     config.gas_url = clean_url.clone();
 
     // Persist GAS URL to Cloudflare D1 registry (non-fatal if unavailable)
-    let bearer = if !session.profile_token.is_empty() {
-        session.profile_token.clone()
-    } else {
-        session.id_token.clone()
-    };
+    let bearer = pick_profile_bearer(&session);
     if !bearer.is_empty() {
         if let Some(synced) = oauth::save_cloud_profile(
             &services.http,
@@ -1428,6 +1565,7 @@ pub async fn complete_gas_setup(
             &clean_url,
             &config.lang,
             &config.ui_lang,
+            &config.sync_backend,
             profile_api_url.as_deref(),
         )
         .await
@@ -1457,45 +1595,27 @@ pub async fn sync_profile_to_cloud(
     profile_api_url: Option<String>,
 ) -> Result<(), String> {
     let config = services.store.get_config()?;
-    let Some(mut session) = services.store.get_auth_session()? else {
-        return Ok(());
-    };
-    if config.gas_url.trim().is_empty() {
-        return Ok(());
-    }
-    let bearer = if !session.profile_token.is_empty() {
-        session.profile_token.clone()
-    } else {
-        session.id_token.clone()
-    };
-    if bearer.is_empty() {
-        return Ok(());
-    }
-    if let Some(synced) = oauth::save_cloud_profile(
+    push_cloud_profile(
+        &services.store,
         &services.http,
-        &bearer,
-        &config.gas_url,
-        &config.lang,
-        &config.ui_lang,
+        &config,
         profile_api_url.as_deref(),
     )
-    .await
-    {
-        if !synced.profile_token.is_empty() {
-            session.profile_token = synced.profile_token;
-            session.profile_exp = synced.profile_exp;
-            let _ = services.store.save_auth_session(&session);
-        }
-    }
+    .await;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn renew_session_if_needed(
+    app: AppHandle,
     services: State<'_, AppServices>,
 ) -> Result<AppStateSnapshot, String> {
-    let config = services.store.get_config()?;
-    let mut auth_session = services.store.get_auth_session()?;
+    let mut config = services.store.get_config()?;
+    let (lang_changed, mut auth_session) =
+        pull_cloud_profile_into_state(&services.store, &services.http, &mut config, None).await;
+    if auth_session.is_none() {
+        auth_session = services.store.get_auth_session()?;
+    }
 
     if let Some(ref current) = auth_session {
         if !config.gas_url.trim().is_empty() && current.should_renew() {
@@ -1506,6 +1626,10 @@ pub async fn renew_session_if_needed(
                 auth_session = Some(auth_res.session);
             }
         }
+    }
+
+    if lang_changed {
+        refresh_tray(&app, &services.store, &config.lang);
     }
 
     let stats = services.store.get_stats(&config.lang)?;

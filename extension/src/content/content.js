@@ -107,14 +107,7 @@ function normalizeHostname(rawUrlOrHost) {
     const copy = t();
     const sm2 = calculateSM2(wordItem, quality);
     const intervalLabel = formatIntervalLabel(sm2.interval, uiLang);
-    highlighter.updateWord({
-      ...wordItem,
-      repetition: sm2.repetition,
-      interval: sm2.interval,
-      easeFactor: sm2.easeFactor,
-      nextReviewDate: sm2.nextReviewDate,
-      lastReviewedAt: sm2.lastReviewedAt,
-    });
+    highlighter.removeWord(wordItem);
 
     try {
       const response = await chrome.runtime.sendMessage({
