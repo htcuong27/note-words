@@ -19,7 +19,8 @@
     "https://script.googleusercontent.com/*",
     "https://accounts.google.com/*",
     "https://api.datamuse.com/*",
-    "https://translate.google.com/*"
+    "https://translate.google.com/*",
+    "https://translate.googleapis.com/*"
   ],
   "icons": {
     "16": "icons/icon16.png",

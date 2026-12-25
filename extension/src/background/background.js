@@ -1126,6 +1126,8 @@ async function flushPendingWordSaves() {
                   meaning: item.meaning || '',
                   context: item.context || '',
                   sourceUrl: item.sourceUrl || '',
+                  phonetic: item.phonetic || '',
+                  partOfSpeech: item.partOfSpeech || '',
                 },
               },
             ],
@@ -1716,9 +1718,11 @@ async function handleSaveWord(payload) {
   const lang =
     String(payload?.lang || stored.NOTE_WORD_LANG || DEFAULT_SHEET_LANG).trim() ||
     DEFAULT_SHEET_LANG;
-  const meaning = String(payload?.meaning || '').trim();
+  let meaning = String(payload?.meaning || '').trim();
   const context = String(payload?.context || '').trim();
   const sourceUrl = String(payload?.sourceUrl || '').trim();
+  let phonetic = String(payload?.phonetic || '').trim();
+  let partOfSpeech = String(payload?.partOfSpeech || '').trim();
 
   const userEmail = String(authSession.email || '').trim().toLowerCase();
   const wordKey = normalizeWordKey(word);
@@ -1730,6 +1734,29 @@ async function handleSaveWord(payload) {
 
   if (syncBackend === 'd1') {
     const savePromise = (async () => {
+      // D1 /api/sync does not call external APIs — enrich meaning, IPA & POS here before saving
+      if (!meaning || !phonetic || !partOfSpeech) {
+        try {
+          const enriched = await handleLookupWord({ word, lang });
+          if (enriched?.ok && enriched.data) {
+            if (!meaning && enriched.data.meaning) {
+              meaning = String(enriched.data.meaning).trim();
+            }
+            if (!phonetic && enriched.data.phonetic) {
+              phonetic = String(enriched.data.phonetic).trim();
+            }
+            if (!partOfSpeech && enriched.data.partOfSpeech) {
+              partOfSpeech = String(enriched.data.partOfSpeech).trim();
+            }
+          }
+        } catch {
+          // Fall through to direct GTX translation below
+        }
+        if (!meaning) {
+          meaning = await translateWordGtx(word, lang);
+        }
+      }
+
       const clientOpId = makeClientOpId('add');
       const since = await getD1Cursor(userEmail, lang);
       const res = await postD1Sync(
@@ -1741,7 +1768,7 @@ async function handleSaveWord(payload) {
             {
               clientOpId,
               type: 'ADD',
-              payload: { word, meaning, context, sourceUrl },
+              payload: { word, meaning, context, sourceUrl, phonetic, partOfSpeech },
             },
           ],
         },
@@ -1761,9 +1788,15 @@ async function handleSaveWord(payload) {
             meaning,
             context,
             sourceUrl,
+            phonetic,
+            partOfSpeech,
             lastError: res.error || '',
           });
-          return { ok: true, queued: true, data: { word } };
+          return {
+            ok: true,
+            queued: true,
+            data: { word, meaning, context, sourceUrl, phonetic, partOfSpeech },
+          };
         }
         return res;
       }
@@ -1914,6 +1947,53 @@ async function lookupDatamuseFallback(word) {
   }
 }
 
+const LANG_SOURCE_CODE_MAP = {
+  english: 'en',
+  japanese: 'ja',
+  korean: 'ko',
+  chinese: 'zh-CN',
+  french: 'fr',
+  german: 'de',
+  spanish: 'es',
+};
+
+function parseGtxTranslation(json) {
+  if (!Array.isArray(json) || !Array.isArray(json[0])) return '';
+  const parts = [];
+  for (let i = 0; i < json[0].length; i += 1) {
+    const seg = json[0][i];
+    if (Array.isArray(seg) && typeof seg[0] === 'string' && seg[0].trim()) {
+      parts.push(seg[0]);
+    }
+  }
+  return parts.join('').replace(/\s+/g, ' ').trim();
+}
+
+async function translateWordGtx(word, sheetLang = DEFAULT_SHEET_LANG) {
+  const cleaned = cleanWordText(word);
+  if (!cleaned) return '';
+  const langKey = String(sheetLang || DEFAULT_SHEET_LANG).trim().toLowerCase();
+  const sl = LANG_SOURCE_CODE_MAP[langKey] || 'en';
+  const query = `client=gtx&sl=${encodeURIComponent(sl)}&tl=vi&dt=t&q=${encodeURIComponent(cleaned)}`;
+  const endpoints = [
+    `https://translate.googleapis.com/translate_a/single?${query}`,
+    `https://translate.google.com/translate_a/single?${query}`,
+  ];
+
+  for (let i = 0; i < endpoints.length; i += 1) {
+    try {
+      const res = await fetchWithTimeout(endpoints[i], {}, 5000);
+      if (!res.ok) continue;
+      const json = await res.json();
+      const translated = parseGtxTranslation(json);
+      if (translated) return translated;
+    } catch {
+      // Try next endpoint
+    }
+  }
+  return '';
+}
+
 async function handleLookupWord(payload) {
   const word = cleanWordText(payload?.word);
   if (!word) {
@@ -1952,26 +2032,63 @@ async function handleLookupWord(payload) {
         if (response.ok) {
           const json = await response.json();
           if (json && json.success !== false && json.data) {
+            const gasMeaning = String(json.data.meaning || '').trim();
+            let gasPhonetic = String(json.data.phonetic || '').trim();
+            let gasPos = String(json.data.partOfSpeech || '').trim();
+
+            if (!gasMeaning || (!gasPhonetic && !gasPos)) {
+              const [dmData, gtxMeaning] = await Promise.all([
+                !gasPhonetic && !gasPos
+                  ? lookupDatamuseFallback(word)
+                  : Promise.resolve(null),
+                !gasMeaning ? translateWordGtx(word, lang) : Promise.resolve(''),
+              ]);
+              if (dmData) {
+                if (!gasPhonetic && dmData.phonetic) gasPhonetic = dmData.phonetic;
+                if (!gasPos && dmData.partOfSpeech) gasPos = dmData.partOfSpeech;
+              }
+              return {
+                ok: true,
+                data: {
+                  word: json.data.word || word,
+                  meaning: gasMeaning || gtxMeaning,
+                  phonetic: gasPhonetic,
+                  partOfSpeech: gasPos,
+                  source: gasMeaning ? 'gas' : gtxMeaning ? 'gtx' : 'datamuse',
+                },
+              };
+            }
+
             return {
               ok: true,
               data: {
                 word: json.data.word || word,
-                meaning: String(json.data.meaning || '').trim(),
-                phonetic: String(json.data.phonetic || '').trim(),
-                partOfSpeech: String(json.data.partOfSpeech || '').trim(),
+                meaning: gasMeaning,
+                phonetic: gasPhonetic,
+                partOfSpeech: gasPos,
                 source: 'gas',
               },
             };
           }
         }
       } catch {
-        // Fall through to Datamuse fallback
+        // Fall through to parallel Datamuse + GTX translation fallback
       }
     }
   }
 
-  const fallbackData = await lookupDatamuseFallback(word);
-  return { ok: true, data: fallbackData };
+  const [fallbackData, gtxMeaning] = await Promise.all([
+    lookupDatamuseFallback(word),
+    translateWordGtx(word, lang),
+  ]);
+  return {
+    ok: true,
+    data: {
+      ...fallbackData,
+      meaning: gtxMeaning || fallbackData.meaning || '',
+      source: gtxMeaning ? 'gtx' : fallbackData.source,
+    },
+  };
 }
 
 async function handleListLangs() {
@@ -2715,6 +2832,8 @@ async function handleBattleSaveLootWord(payload) {
     meaning: String(payload?.meaning || '').trim(),
     context: String(payload?.context || word).trim(),
     sourceUrl: String(payload?.sourceUrl || '').trim(),
+    phonetic: String(payload?.phonetic || '').trim(),
+    partOfSpeech: String(payload?.partOfSpeech || '').trim(),
   });
   if (!res?.ok) {
     return {

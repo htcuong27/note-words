@@ -622,6 +622,8 @@ export default function SidePanel() {
               meaning: action.prevItem.meaning || '',
               context: action.prevItem.context || '',
               sourceUrl: action.prevItem.sourceUrl || '',
+              phonetic: action.prevItem.phonetic || '',
+              partOfSpeech: action.prevItem.partOfSpeech || '',
             },
           })
           .catch(() => {});
@@ -642,6 +644,8 @@ export default function SidePanel() {
               meaning: restored.meaning || '',
               context: restored.context || '',
               sourceUrl: restored.sourceUrl || '',
+              phonetic: restored.phonetic || '',
+              partOfSpeech: restored.partOfSpeech || '',
             },
           })
           .catch((e) => ({ ok: false, error: e?.message }));
@@ -677,6 +681,8 @@ export default function SidePanel() {
               meaning: restored.meaning || '',
               context: restored.context || '',
               sourceUrl: restored.sourceUrl || '',
+              phonetic: restored.phonetic || '',
+              partOfSpeech: restored.partOfSpeech || '',
             },
           });
           setLoot((prev) =>
@@ -758,6 +764,8 @@ export default function SidePanel() {
             meaning: item.meaning || '',
             context: item.context || item.word,
             sourceUrl: item.sourceUrl || activeUrl,
+            phonetic: item.phonetic || '',
+            partOfSpeech: item.partOfSpeech || '',
           },
         });
 
