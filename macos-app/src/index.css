@@ -234,6 +234,8 @@ body,
 #root {
   height: 100%;
   margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
   background-color: var(--nw-bg);
   color: var(--nw-ink);
   font-family: var(--font-sans);

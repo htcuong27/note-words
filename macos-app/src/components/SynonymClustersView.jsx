@@ -274,7 +274,7 @@ export default function SynonymClustersView({
           <p className="text-sm text-stone-600">{t.empty}</p>
         </div>
       ) : (
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-none pr-1">
           {filteredClusters.map((cluster) => (
             <section
               key={cluster.id}

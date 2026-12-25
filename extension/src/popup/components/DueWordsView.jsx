@@ -320,7 +320,7 @@ export default function DueWordsView({
           uiLang={uiLang}
           speechAvailable={speechAvailable}
           t={t}
-          onRateWord={onRateWord}
+          onRateWord={(item, quality) => onRateWord(item, quality, { immediate: true })}
           onClose={() => setShowMiniDrill(false)}
         />
       )}

@@ -443,7 +443,7 @@ export default function App() {
   };
 
   const isAuthenticated = hasAuthToken(authSession);
-  const isReady = isAuthenticated && Boolean(apiUrl);
+  const isReady = isAuthenticated && (syncBackend === 'd1' || Boolean(apiUrl));
   const renewAttemptedRef = useRef('');
 
   // Pull /api/profile on startup/mount when authenticated to sync syncBackend, gasUrl, defaultLang & uiLang
@@ -487,7 +487,7 @@ export default function App() {
 
   // Silently upgrade legacy 1-hour idToken sessions or slide-renew expiring 30-day sessions
   useEffect(() => {
-    if (!isReady || !shouldRenewSession(authSession)) return;
+    if (!isReady || !apiUrl || !shouldRenewSession(authSession)) return;
     const attemptKey = `${apiUrl}::${authSession.sessionToken || authSession.idToken}`;
     if (renewAttemptedRef.current === attemptKey) return;
     renewAttemptedRef.current = attemptKey;
@@ -524,7 +524,7 @@ export default function App() {
   return (
     <LazyMotion features={domAnimation} strict>
       <MotionConfig reducedMotion="user">
-        <div data-ui-lang={uiLang} className="min-h-dvh bg-[#FAF8F4] text-stone-900">
+        <div data-ui-lang={uiLang} className="fixed inset-0 flex flex-col overflow-hidden bg-[#FAF8F4] text-stone-900">
           <Navbar
             activePage={activePage}
             onNavigate={handleNavigate}
@@ -538,7 +538,8 @@ export default function App() {
             showNavLinks={isReady}
           />
 
-          <main className="mx-auto max-w-5xl overflow-x-clip px-4 py-6 sm:px-6 sm:py-8">
+          <div className="min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-y-none scroll-pt-6">
+          <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
             {!isReady ? (
               <m.div
                 key="auth-gate"
@@ -583,6 +584,7 @@ export default function App() {
                 <div className={activePage === 'review' ? '' : 'hidden'}>
                   <ReviewPage
                     apiUrl={apiUrl}
+                    syncBackend={syncBackend}
                     currentLang={currentLang}
                     uiLang={uiLang}
                     userEmail={authSession?.email || ''}
@@ -654,6 +656,7 @@ export default function App() {
               </div>
             )}
           </main>
+          </div>
         </div>
       </MotionConfig>
     </LazyMotion>

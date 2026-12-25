@@ -460,11 +460,87 @@ const SHADOW_STYLES = `
     color: #065f46;
   }
 
+  .nw-battle-chip {
+    position: fixed;
+    display: none;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 9px 0 7px;
+    border-radius: 9999px;
+    background: rgba(29, 78, 216, 0.96);
+    border: 1px solid rgba(30, 64, 175, 0.98);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 6px 16px -4px rgba(29, 78, 216, 0.55);
+    pointer-events: auto;
+    user-select: none;
+    white-space: nowrap;
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: transform 0.12s ease, background 0.12s ease;
+  }
+
+  .nw-battle-chip.visible {
+    display: inline-flex;
+  }
+
+  .nw-battle-chip:hover {
+    background: #1e40af;
+    transform: translateY(-1px) scale(1.03);
+  }
+
+  .nw-battle-chip:active {
+    transform: scale(0.95);
+  }
+
+  .nw-battle-chip-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 132px;
+  }
+
+  .nw-battle-fly-pill {
+    position: fixed;
+    top: 0;
+    left: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    background: #1d4ed8;
+    border: 1px solid #1e40af;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
+    box-shadow: 0 10px 24px -4px rgba(29, 78, 216, 0.5);
+    pointer-events: none;
+    will-change: transform, opacity;
+    white-space: nowrap;
+  }
+
+  .nw-battle-pulse-ring {
+    position: fixed;
+    pointer-events: none;
+    border-radius: 5px;
+    border: 2px solid rgba(29, 78, 216, 0.85);
+    background: rgba(59, 130, 246, 0.18);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.25);
+    will-change: transform, opacity;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .nw-speak-btn,
     .nw-btn,
     .nw-recall-reveal-btn,
-    .nw-recall-rate-btn {
+    .nw-recall-rate-btn,
+    .nw-battle-chip {
       transition: none;
     }
   }
@@ -525,12 +601,28 @@ function createSearchSvg() {
   return svg;
 }
 
+function createZapSvg() {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '12');
+  svg.setAttribute('height', '12');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'currentColor');
+  svg.setAttribute('stroke', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const poly = document.createElementNS(SVG_NS, 'polygon');
+  poly.setAttribute('points', '13 2 3 14 12 14 11 22 21 10 12 10 13 2');
+  svg.appendChild(poly);
+  return svg;
+}
+
 export function createShadowUi({
   getCopy,
   isSpeechSupported,
   onSpeak,
   onLookup,
   onSave,
+  onBattleCapture,
 }) {
   let shadowRoot = null;
   let hostEl = null;
@@ -540,6 +632,10 @@ export function createShadowUi({
   let floatBtn = null;
   let popoverEl = null;
   let recallEl = null;
+  let battleChipEl = null;
+  let battleChipLabelEl = null;
+  let battleChipVisible = false;
+  let battleChipTween = null;
   let toastStackEl = null;
   let toolbarTween = null;
   let toolbarVisible = false;
@@ -639,6 +735,25 @@ export function createShadowUi({
       e.stopPropagation();
     });
 
+    battleChipEl = document.createElement('button');
+    battleChipEl.type = 'button';
+    battleChipEl.className = 'nw-battle-chip';
+    battleChipEl.appendChild(createZapSvg());
+    battleChipLabelEl = document.createElement('span');
+    battleChipLabelEl.className = 'nw-battle-chip-label';
+    battleChipEl.appendChild(battleChipLabelEl);
+    battleChipEl.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    battleChipEl.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof onBattleCapture === 'function') {
+        onBattleCapture();
+      }
+    });
+
     toastStackEl = document.createElement('div');
     toastStackEl.className = 'nw-toast-stack';
 
@@ -652,6 +767,7 @@ export function createShadowUi({
     shadowRoot.appendChild(toolbarEl);
     shadowRoot.appendChild(popoverEl);
     shadowRoot.appendChild(recallEl);
+    shadowRoot.appendChild(battleChipEl);
     shadowRoot.appendChild(toastStackEl);
 
     (document.documentElement || document.body).appendChild(hostEl);
@@ -1192,10 +1308,167 @@ export function createShadowUi({
     positionRecallPopover(rect);
   }
 
+  function showBattleChip(rect, word) {
+    if (!rect || !word) return;
+    ensureMounted();
+    hideToolbar();
+    hideRecallPopover();
+
+    const copy = getCopy();
+    const displayWord = word.length > 18 ? `${word.slice(0, 17)}…` : word;
+    battleChipLabelEl.textContent = displayWord;
+    battleChipEl.title =
+      typeof copy.battleQuickSaveTitle === 'function'
+        ? copy.battleQuickSaveTitle(word)
+        : `Capture "${word}"`;
+    battleChipEl.setAttribute(
+      'aria-label',
+      typeof copy.battleQuickSaveAria === 'function'
+        ? copy.battleQuickSaveAria(word)
+        : `Capture ${word}`
+    );
+
+    battleChipEl.classList.add('visible');
+    const measured = battleChipEl.getBoundingClientRect();
+    const chipW = measured.width > 0 ? measured.width : 86;
+    const chipH = measured.height > 0 ? measured.height : 26;
+    const margin = 6;
+
+    let top = rect.top - chipH - margin;
+    if (top < margin) {
+      top = rect.bottom + margin;
+    }
+    if (top + chipH > window.innerHeight - margin) {
+      top = window.innerHeight - chipH - margin;
+    }
+    let left = rect.left + rect.width / 2 - chipW / 2;
+    left = Math.max(margin, Math.min(left, window.innerWidth - chipW - margin));
+
+    battleChipEl.style.top = `${Math.round(top)}px`;
+    battleChipEl.style.left = `${Math.round(left)}px`;
+
+    const wasVisible = battleChipVisible;
+    battleChipVisible = true;
+    battleChipTween?.cancel();
+    battleChipTween = null;
+    if (!wasVisible && !prefersReducedMotion() && typeof battleChipEl.animate === 'function') {
+      battleChipTween = battleChipEl.animate(
+        [
+          { opacity: 0, transform: 'translateY(4px) scale(0.88)' },
+          { opacity: 1, transform: 'translateY(0) scale(1)' },
+        ],
+        { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+      );
+    }
+  }
+
+  function hideBattleChip() {
+    battleChipVisible = false;
+    battleChipTween?.cancel();
+    battleChipTween = null;
+    if (battleChipEl) {
+      battleChipEl.classList.remove('visible');
+    }
+  }
+
+  function isBattleChipVisible() {
+    return battleChipVisible;
+  }
+
+  function playFlyToPanel(rect, word) {
+    if (!rect || !word) return;
+    ensureMounted();
+
+    const pill = document.createElement('div');
+    pill.className = 'nw-battle-fly-pill';
+    pill.appendChild(createZapSvg());
+    const txt = document.createElement('span');
+    txt.textContent = word.length > 20 ? `${word.slice(0, 19)}…` : word;
+    pill.appendChild(txt);
+
+    const startX = Math.max(8, Math.min(window.innerWidth - 100, rect.left));
+    const startY = Math.max(8, Math.min(window.innerHeight - 36, rect.top));
+    pill.style.left = `${Math.round(startX)}px`;
+    pill.style.top = `${Math.round(startY)}px`;
+
+    shadowRoot.appendChild(pill);
+
+    const removePill = () => {
+      if (pill.parentNode) pill.parentNode.removeChild(pill);
+    };
+
+    if (prefersReducedMotion() || typeof pill.animate !== 'function') {
+      setTimeout(removePill, 120);
+      return;
+    }
+
+    const targetX = window.innerWidth - 18;
+    const targetY = Math.max(68, Math.min(window.innerHeight * 0.28, startY));
+    const dx = targetX - startX;
+    const dy = targetY - startY;
+
+    const anim = pill.animate(
+      [
+        { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 },
+        {
+          transform: `translate3d(${Math.round(dx * 0.45)}px, ${Math.round(dy * 0.35 - 24)}px, 0) scale(0.94)`,
+          opacity: 0.95,
+          offset: 0.48,
+        },
+        {
+          transform: `translate3d(${Math.round(dx)}px, ${Math.round(dy)}px, 0) scale(0.45)`,
+          opacity: 0,
+        },
+      ],
+      {
+        duration: 380,
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        fill: 'forwards',
+      }
+    );
+    anim.onfinish = removePill;
+    anim.oncancel = removePill;
+  }
+
+  function showBattleCapturedPulse(rect) {
+    if (!rect) return;
+    ensureMounted();
+    const ring = document.createElement('div');
+    ring.className = 'nw-battle-pulse-ring';
+    const pad = 3;
+    ring.style.left = `${Math.round(rect.left - pad)}px`;
+    ring.style.top = `${Math.round(rect.top - pad)}px`;
+    ring.style.width = `${Math.round(rect.width + pad * 2)}px`;
+    ring.style.height = `${Math.round(rect.height + pad * 2)}px`;
+    shadowRoot.appendChild(ring);
+
+    const removeRing = () => {
+      if (ring.parentNode) ring.parentNode.removeChild(ring);
+    };
+
+    if (prefersReducedMotion() || typeof ring.animate !== 'function') {
+      setTimeout(removeRing, 900);
+      return;
+    }
+
+    const anim = ring.animate(
+      [
+        { opacity: 0, transform: 'scale(0.96)' },
+        { opacity: 1, transform: 'scale(1.03)', offset: 0.22 },
+        { opacity: 0.9, transform: 'scale(1)', offset: 0.72 },
+        { opacity: 0, transform: 'scale(1.02)' },
+      ],
+      { duration: 1200, easing: 'ease-out', fill: 'forwards' }
+    );
+    anim.onfinish = removeRing;
+    anim.oncancel = removeRing;
+  }
+
   return {
     isHostEvent,
     isVisible,
     isRecallVisible,
+    isBattleChipVisible,
     updateLabels,
     positionToolbar,
     showLookupLoading,
@@ -1203,6 +1476,10 @@ export function createShadowUi({
     hidePopover,
     showRecallPopover,
     hideRecallPopover,
+    showBattleChip,
+    hideBattleChip,
+    playFlyToPanel,
+    showBattleCapturedPulse,
     setSavingState,
     hideToolbar,
     showToast,

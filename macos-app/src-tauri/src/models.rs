@@ -297,6 +297,28 @@ pub struct ReviewWordOutput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReviewBatchItem {
+    pub id: String,
+    pub quality: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewWordsBatchInput {
+    pub items: Vec<ReviewBatchItem>,
+    pub lang: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewWordsBatchOutput {
+    pub reviewed_count: usize,
+    pub synced_to_cloud: bool,
+    pub pending_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncResult {
     pub words: Vec<Word>,
     pub due_count: usize,

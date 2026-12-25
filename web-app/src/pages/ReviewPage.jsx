@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { m } from 'motion/react';
 import { CheckCircle2, PenLine } from 'lucide-react';
 import ClozePassagePractice from '../components/ClozePassagePractice';
@@ -32,7 +32,9 @@ import {
   patchCachedWord,
   removeReviewOutboxItem,
   updateReview,
+  updateReviewsBatch,
 } from '../utils/api';
+import { isD1SyncActive } from '../utils/d1Sync';
 import {
   notifyExtensionReviewUpdated,
   subscribeExtensionReviewUpdated,
@@ -65,12 +67,14 @@ function parseHashFilter() {
 
 export default function ReviewPage({
   apiUrl,
+  syncBackend = 'gas',
   currentLang,
   uiLang = 'vi',
   userEmail = '',
   isActive = true,
   onOpenSettings,
 }) {
+  const hasBackend = Boolean(apiUrl) || syncBackend === 'd1' || isD1SyncActive();
   const [dueOnly, setDueOnly] = useState(true);
   const [studyMode, setStudyModeState] = useState(() => getStudyMode());
   const [spellingMode, setSpellingModeState] = useState(() => getSpellingMode());
@@ -101,6 +105,7 @@ export default function ReviewPage({
   const [undoEntry, setUndoEntry] = useState(null);
   const [quickEditOpen, setQuickEditOpen] = useState(false);
   const [quickDrillOpen, setQuickDrillOpen] = useState(false);
+  const [toolbarOptionsOpen, setToolbarOptionsOpen] = useState(false);
 
   const undoTimerRef = useRef(null);
   const pendingUndoRef = useRef(null);
@@ -136,7 +141,7 @@ export default function ReviewPage({
 
   const syncExtensionDueWords = useCallback(
     ({ forceRefresh = false } = {}) => {
-      if (!apiUrl) return;
+      if (!hasBackend) return;
       const dueWords = getCachedDueWords({ lang: currentLang, url: apiUrl });
       notifyExtensionReviewUpdated({
         gasUrl: apiUrl,
@@ -146,12 +151,40 @@ export default function ReviewPage({
         forceRefresh: forceRefresh || dueWords === null,
       });
     },
-    [apiUrl, currentLang, userEmail]
+    [hasBackend, apiUrl, currentLang, userEmail]
   );
+
+  const flushOutboxNow = useCallback(async () => {
+    if (!hasBackend) {
+      setOutboxCount(0);
+      return;
+    }
+    const queued = getPendingReviewOutbox({ lang: currentLang });
+    setOutboxCount(queued.length);
+    if (queued.length === 0) return;
+
+    setRetryingOutbox(true);
+    try {
+      const result = await flushReviewOutbox({
+        lang: currentLang,
+        onItemSynced: () => {
+          syncExtensionDueWords();
+        },
+      });
+      setOutboxCount(result.remaining);
+      if (result.remaining === 0) {
+        setSyncError('');
+      } else if (result.lastError) {
+        setSyncError(result.lastError.message || '');
+      }
+    } finally {
+      setRetryingOutbox(false);
+    }
+  }, [hasBackend, currentLang, syncExtensionDueWords]);
 
   const loadCards = useCallback(
     async (targetDueOnly = dueOnly, { forceRefresh = false } = {}) => {
-      if (!apiUrl) {
+      if (!hasBackend) {
         setQueue([]);
         setTotalInitial(0);
         setReviewedCount(0);
@@ -169,6 +202,14 @@ export default function ReviewPage({
       setRequeuedWord('');
 
       try {
+        // Flush any queued offline/unsettled reviews BEFORE pulling fresh cards from cloud
+        if (
+          (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+          getPendingReviewOutbox({ lang: currentLang }).length > 0
+        ) {
+          await flushOutboxNow();
+        }
+
         const shouldFetchAll = !targetDueOnly || Boolean(specialFilter);
         const [words, remoteStats] = await Promise.all([
           getWords({
@@ -224,7 +265,7 @@ export default function ReviewPage({
         setLoading(false);
       }
     },
-    [apiUrl, currentLang, dueOnly, specialFilter, resetCardPractice, syncExtensionDueWords]
+    [hasBackend, currentLang, dueOnly, specialFilter, resetCardPractice, syncExtensionDueWords, flushOutboxNow]
   );
 
   useEffect(() => {
@@ -233,7 +274,7 @@ export default function ReviewPage({
 
   // Keep queue in sync if user rates a card in the Chrome Extension popup
   useEffect(() => {
-    if (!apiUrl) return;
+    if (!hasBackend) return;
     return subscribeExtensionReviewUpdated(({ id, patch }) => {
       if (!id || !patch) return;
       setQueue((prev) => {
@@ -246,7 +287,7 @@ export default function ReviewPage({
         );
       });
     });
-  }, [apiUrl, dueOnly]);
+  }, [hasBackend, dueOnly]);
 
   // Notify extension when a review session finishes and all GAS syncs have settled
   const sessionCompletedNotifiedRef = useRef(false);
@@ -273,50 +314,20 @@ export default function ReviewPage({
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [pendingSyncs, undoEntry]);
 
-  const flushOutboxNow = useCallback(async () => {
-    if (!apiUrl) {
-      setOutboxCount(0);
-      return;
-    }
-    const queued = getPendingReviewOutbox({ lang: currentLang, url: apiUrl });
-    setOutboxCount(queued.length);
-    if (queued.length === 0) return;
-
-    setRetryingOutbox(true);
-    try {
-      const result = await flushReviewOutbox({
-        lang: currentLang,
-        url: apiUrl,
-        onItemSynced: () => {
-          syncExtensionDueWords();
-        },
-      });
-      setOutboxCount(result.remaining);
-      if (result.remaining === 0) {
-        setSyncError('');
-      } else if (result.lastError) {
-        setSyncError(result.lastError.message || '');
-      }
-    } finally {
-      setRetryingOutbox(false);
-    }
-  }, [apiUrl, currentLang, syncExtensionDueWords]);
-
-  // Auto-flush pending offline reviews on mount/lang change and when coming back online
+  // Auto-flush pending offline reviews when coming back online
   useEffect(() => {
-    if (!apiUrl) {
+    if (!hasBackend) {
       setOutboxCount(0);
       return;
     }
-    setOutboxCount(getPendingReviewOutbox({ lang: currentLang, url: apiUrl }).length);
-    flushOutboxNow();
+    setOutboxCount(getPendingReviewOutbox({ lang: currentLang }).length);
 
     const handleOnline = () => {
       flushOutboxNow();
     };
     window.addEventListener('online', handleOnline);
     return () => window.removeEventListener('online', handleOnline);
-  }, [apiUrl, currentLang, flushOutboxNow]);
+  }, [hasBackend, currentLang, flushOutboxNow]);
 
   const currentCard = queue[0] || null;
   const nextCard = queue[1] || null;
@@ -346,7 +357,7 @@ export default function ReviewPage({
 
   const commitReviewSync = useCallback(
     (entry) => {
-      if (!entry) return;
+      if (!entry) return Promise.resolve();
       const outboxPayload = {
         id: entry.card.id,
         word: entry.card.word,
@@ -357,7 +368,6 @@ export default function ReviewPage({
         lastReviewedAt: entry.sm2Result.lastReviewedAt,
         quality: entry.quality,
         lang: entry.lang,
-        url: apiUrl,
       };
       // Persist to local outbox before sending so tab close or offline drop never loses progress,
       // without surfacing the offline banner unless the request actually fails.
@@ -365,7 +375,7 @@ export default function ReviewPage({
 
       setPendingSyncs((c) => c + 1);
       setSyncError('');
-      updateReview({
+      return updateReview({
         id: entry.card.id,
         repetition: entry.sm2Result.repetition,
         interval: entry.sm2Result.interval,
@@ -374,13 +384,11 @@ export default function ReviewPage({
         lastReviewedAt: entry.sm2Result.lastReviewedAt,
         quality: entry.quality,
         lang: entry.lang,
-        url: apiUrl,
       })
         .then(() => {
           const remaining = removeReviewOutboxItem({
             id: entry.card.id,
             lang: entry.lang,
-            url: apiUrl,
           });
           setOutboxCount((prev) => (prev > 0 ? remaining.length : 0));
           syncExtensionDueWords();
@@ -390,11 +398,10 @@ export default function ReviewPage({
             removeReviewOutboxItem({
               id: entry.card.id,
               lang: entry.lang,
-              url: apiUrl,
             });
           }
           setOutboxCount(
-            getPendingReviewOutbox({ lang: entry.lang, url: apiUrl }).length
+            getPendingReviewOutbox({ lang: entry.lang }).length
           );
           setSyncError(t.syncError(entry.card.word, err.message));
           if (err?.code === 'LOCK_TIMEOUT') {
@@ -411,7 +418,7 @@ export default function ReviewPage({
           setPendingSyncs((c) => Math.max(0, c - 1));
         });
     },
-    [apiUrl, flushOutboxNow, syncExtensionDueWords, t]
+    [flushOutboxNow, syncExtensionDueWords, t]
   );
 
   const flushPendingUndo = useCallback(() => {
@@ -423,8 +430,9 @@ export default function ReviewPage({
     if (entry) {
       pendingUndoRef.current = null;
       setUndoEntry(null);
-      commitReviewSync(entry);
+      return commitReviewSync(entry);
     }
+    return Promise.resolve();
   }, [commitReviewSync]);
 
   // Persist & keepalive-flush any pending undo entry on pagehide or unmount
@@ -447,7 +455,6 @@ export default function ReviewPage({
         lastReviewedAt: entry.sm2Result.lastReviewedAt,
         quality: entry.quality,
         lang: entry.lang,
-        url: apiUrl,
       });
       updateReview({
         id: entry.card.id,
@@ -458,14 +465,12 @@ export default function ReviewPage({
         lastReviewedAt: entry.sm2Result.lastReviewedAt,
         quality: entry.quality,
         lang: entry.lang,
-        url: apiUrl,
         keepalive: true,
       })
         .then(() => {
           removeReviewOutboxItem({
             id: entry.card.id,
             lang: entry.lang,
-            url: apiUrl,
           });
         })
         .catch(() => {});
@@ -480,7 +485,7 @@ export default function ReviewPage({
       }
       flushForExit();
     };
-  }, [apiUrl]);
+  }, []);
 
   const handleFlip = useCallback(() => {
     if (!currentCard) return;
@@ -511,7 +516,7 @@ export default function ReviewPage({
   }, []);
 
   const handleSavePassageResults = useCallback(
-    async (results) => {
+    async (results, { stayInPassage = false, keepMode = false } = {}) => {
       if (!Array.isArray(results) || results.length === 0) {
         setWrapUpWords(null);
         return;
@@ -520,6 +525,8 @@ export default function ReviewPage({
       if (Array.isArray(wrapUpWords)) {
         for (const w of wrapUpWords) byId.set(w.id, w);
       }
+
+      const batchItems = [];
       const touchedIds = new Set();
       for (const r of results) {
         const card = byId.get(r.wordId);
@@ -533,10 +540,58 @@ export default function ReviewPage({
           nextReviewDate: sm2Result.nextReviewDate,
           lastReviewedAt: sm2Result.lastReviewedAt,
         };
+        const item = {
+          id: card.id,
+          word: card.word,
+          repetition: sm2Result.repetition,
+          interval: sm2Result.interval,
+          easeFactor: sm2Result.easeFactor,
+          nextReviewDate: sm2Result.nextReviewDate,
+          lastReviewedAt: sm2Result.lastReviewedAt,
+          quality,
+          lang: currentLang,
+        };
+        enqueueReviewOutbox(item);
         patchCachedWord({ id: card.id, patch: sm2Patch, lang: currentLang });
-        commitReviewSync({ card, sm2Result, quality, lang: currentLang });
+        batchItems.push(item);
         touchedIds.add(card.id);
       }
+
+      if (batchItems.length > 0) {
+        setPendingSyncs((c) => c + 1);
+        setSyncError('');
+        try {
+          const { syncedIds, failedItems } = await updateReviewsBatch({
+            reviews: batchItems,
+            lang: currentLang,
+          });
+          for (const id of syncedIds) {
+            removeReviewOutboxItem({ id, lang: currentLang });
+          }
+          let firstRetryableErr = null;
+          for (const failed of failedItems) {
+            const err = failed.error;
+            if (err?.code !== 'UNAUTHORIZED' && !isRetryableSyncError(err)) {
+              removeReviewOutboxItem({ id: failed.item.id, lang: currentLang });
+            } else if (!firstRetryableErr) {
+              firstRetryableErr = failed;
+            }
+          }
+          setOutboxCount(getPendingReviewOutbox({ lang: currentLang }).length);
+          if (firstRetryableErr) {
+            setSyncError(
+              t.syncError(
+                firstRetryableErr.item.word || '',
+                firstRetryableErr.error?.message || ''
+              )
+            );
+          }
+        } finally {
+          setPendingSyncs((c) => Math.max(0, c - 1));
+        }
+      }
+
+      const remainingAfterCount = queue.filter((c) => !touchedIds.has(c.id)).length;
       syncExtensionDueWords();
       if (wrapUpWords) {
         setWrapUpWords(null);
@@ -544,10 +599,12 @@ export default function ReviewPage({
       } else {
         setQueue((prev) => prev.filter((c) => !touchedIds.has(c.id)));
         setReviewedCount((prev) => prev + touchedIds.size);
-        setStudyModeState(saveStudyMode(STUDY_MODES.STANDARD));
+        if (!keepMode && !(stayInPassage && remainingAfterCount > 0)) {
+          setStudyModeState(saveStudyMode(STUDY_MODES.STANDARD));
+        }
       }
     },
-    [queue, wrapUpWords, currentLang, commitReviewSync, syncExtensionDueWords]
+    [queue, wrapUpWords, currentLang, syncExtensionDueWords, t]
   );
 
   const handleQuickEditSave = useCallback(
@@ -803,7 +860,7 @@ export default function ReviewPage({
     stage,
     studyMode,
     isActive,
-    disabled: quickEditOpen || quickDrillOpen,
+    disabled: quickEditOpen || quickDrillOpen || toolbarOptionsOpen,
     canUndo: Boolean(undoEntry),
     onFlip: handleFlip,
     onStartPractice: startPractice,
@@ -812,6 +869,18 @@ export default function ReviewPage({
     onQuickEdit: () => setQuickEditOpen(true),
   });
 
+  const passageWords = useMemo(
+    () =>
+      studyMode === STUDY_MODES.PASSAGE
+        ? selectPassageWords(queue, {
+            count: 5,
+            prioritizeLeeches: true,
+            leechIds,
+          })
+        : [],
+    [studyMode, queue, leechIds]
+  );
+
   const completedUnique = Math.max(0, totalInitial - queue.length);
   const progressPercent =
     totalInitial > 0
@@ -819,7 +888,7 @@ export default function ReviewPage({
       : 0;
 
   return (
-    <div className="mx-auto max-w-2xl space-y-5">
+    <div className="mx-auto max-w-2xl space-y-4 sm:space-y-5">
       <ReviewToolbar
         t={t}
         currentLang={currentLang}
@@ -830,8 +899,9 @@ export default function ReviewPage({
         recallFirst={recallFirst}
         lastSyncedAt={lastSyncedAt}
         loading={loading}
-        apiUrl={apiUrl}
+        apiUrl={hasBackend ? apiUrl || 'd1' : ''}
         canQuickDrill={queue.length > 0}
+        onOptionsOpenChange={setToolbarOptionsOpen}
         onOpenQuickDrill={() => {
           flushPendingUndo();
           setQuickDrillOpen(true);
@@ -843,8 +913,8 @@ export default function ReviewPage({
         onChangeStudyMode={handleChangeStudyMode}
         onChangeSpellingMode={handleChangeSpellingMode}
         onChangeRecallFirst={handleChangeRecallFirst}
-        onReload={() => {
-          flushPendingUndo();
+        onReload={async () => {
+          await flushPendingUndo();
           loadCards(dueOnly, { forceRefresh: true });
         }}
       />
@@ -869,7 +939,7 @@ export default function ReviewPage({
         </div>
       )}
 
-      {apiUrl && !loading && totalInitial > 0 && (
+      {hasBackend && !loading && totalInitial > 0 && (
         <ReviewProgress
           t={t}
           remainingCount={queue.length}
@@ -890,7 +960,7 @@ export default function ReviewPage({
         t={t}
       />
 
-      {!apiUrl ? (
+      {!hasBackend ? (
         <ReviewNoApiState t={t} onOpenSettings={onOpenSettings} />
       ) : loading ? (
         <ReviewLoadingState t={t} />
@@ -905,6 +975,7 @@ export default function ReviewPage({
           words={wrapUpWords}
           lang={currentLang}
           uiLang={uiLang}
+          remainingCount={0}
           onSaveResults={handleSavePassageResults}
           onBack={() => setWrapUpWords(null)}
         />
@@ -921,15 +992,12 @@ export default function ReviewPage({
           }}
           onBack={() => setSentenceProdCard(null)}
         />
-      ) : studyMode === STUDY_MODES.PASSAGE && queue.length > 0 ? (
+      ) : studyMode === STUDY_MODES.PASSAGE && passageWords.length > 0 ? (
         <ClozePassagePractice
-          words={selectPassageWords(queue, {
-            count: 5,
-            prioritizeLeeches: true,
-            leechIds,
-          })}
+          words={passageWords}
           lang={currentLang}
           uiLang={uiLang}
+          remainingCount={Math.max(0, queue.length - passageWords.length)}
           onSaveResults={handleSavePassageResults}
           onBack={() => handleChangeStudyMode(STUDY_MODES.STANDARD)}
         />
@@ -1050,7 +1118,7 @@ export default function ReviewPage({
         words={queue}
         lang={currentLang}
         uiLang={uiLang}
-        onSaveResults={handleSavePassageResults}
+        onSaveResults={(payload) => handleSavePassageResults(payload, { keepMode: true })}
         onClose={() => setQuickDrillOpen(false)}
       />
     </div>

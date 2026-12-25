@@ -68,6 +68,7 @@ export default function MiniDrillModal({
   onRateWord,
   onClose,
 }) {
+  const [roundSeed, setRoundSeed] = useState(0);
   const drillWords = useMemo(() => {
     const prioritized = [...dueWords].sort((a, b) => {
       const aLeech = a.isLeech || Number(a.totalLapses ?? a.lapses ?? 0) >= 3 ? 1 : 0;
@@ -76,9 +77,9 @@ export default function MiniDrillModal({
       return 0;
     });
     return prioritized.slice(0, MAX_DRILL_WORDS);
-    // Freeze deck when modal mounts
+    // Freeze deck during an active round; re-pick only when roundSeed increments
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [roundSeed]);
 
   const [index, setIndex] = useState(0);
   const [userChars, setUserChars] = useState({});
@@ -547,7 +548,34 @@ export default function MiniDrillModal({
     });
   };
 
-  if (drillWords.length === 0) return null;
+  const handleContinueNextRound = useCallback(() => {
+    if (dueWords.length === 0) {
+      onClose?.();
+      return;
+    }
+    clearAdvanceTimers();
+    if (bonusTimerRef.current !== null) {
+      clearTimeout(bonusTimerRef.current);
+      bonusTimerRef.current = null;
+    }
+    hasSpokenCurrentRef.current = false;
+    ttsActiveRef.current = false;
+    slotRefs.current = {};
+    setIndex(0);
+    setUserChars({});
+    setHintedIndices(new Set());
+    setHintsUsed(0);
+    setWrongAttempts(0);
+    setGaveUp(false);
+    setFeedback('');
+    setCorrectCount(0);
+    setSecondsLeft(DRILL_SECONDS);
+    setBonusBadge(null);
+    setStatus('answering');
+    setRoundSeed((s) => s + 1);
+  }, [dueWords.length, clearAdvanceTimers, onClose]);
+
+  if (drillWords.length === 0 && status !== 'done') return null;
 
   const progressPct = Math.max(0, Math.min(100, (secondsLeft / DRILL_SECONDS) * 100));
   const wordChars = [...targetWord];
@@ -638,14 +666,38 @@ export default function MiniDrillModal({
             <p className="mt-1 text-xs text-stone-600">
               {t.miniDrillDoneScore(correctCount, drillWords.length)}
             </p>
+            <p className="mt-1 text-[11px] font-medium text-emerald-700">
+              {t.miniDrillAutoSavedHint}
+            </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex cursor-pointer items-center justify-center rounded-xl bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
-          >
-            {t.miniDrillClose}
-          </button>
+          <div className="flex items-center justify-center gap-2">
+            {dueWords.length > 0 ? (
+              <>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="inline-flex cursor-pointer items-center justify-center rounded-xl border border-stone-200 bg-white px-3.5 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                >
+                  {t.miniDrillClose}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleContinueNextRound}
+                  className="inline-flex cursor-pointer items-center justify-center rounded-xl bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+                >
+                  {t.miniDrillContinueBtn(Math.min(MAX_DRILL_WORDS, dueWords.length))}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex cursor-pointer items-center justify-center rounded-xl bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+              >
+                {t.miniDrillClose}
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="space-y-2.5">

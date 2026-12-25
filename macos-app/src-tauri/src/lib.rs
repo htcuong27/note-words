@@ -270,6 +270,7 @@ pub fn run() {
             commands::edit_word,
             commands::delete_word,
             commands::review_word,
+            commands::review_words_batch,
             commands::preview_intervals,
             commands::get_leeches,
             commands::get_storage_stats,

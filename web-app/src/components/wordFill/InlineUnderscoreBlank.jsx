@@ -1,4 +1,4 @@
-import { forwardRef, useMemo } from 'react';
+import { forwardRef, useCallback, useMemo, useRef } from 'react';
 import { getFillableIndices } from '../../utils/wordFill';
 
 function normalizeChar(ch) {
@@ -107,12 +107,27 @@ const InlineUnderscoreBlank = forwardRef(function InlineUnderscoreBlank(
     size = 'inline', // 'inline' | 'lg'
     ariaLabel = '',
     slotNumber = null,
+    enterKeyHint = 'next',
+    onSelect,
     onChange,
     onFocus,
     onKeyDown,
   },
   ref
 ) {
+  const localInputRef = useRef(null);
+  const setRefs = useCallback(
+    (node) => {
+      localInputRef.current = node;
+      if (typeof ref === 'function') {
+        ref(node);
+      } else if (ref) {
+        ref.current = node;
+      }
+    },
+    [ref]
+  );
+
   const safeRevealed = useMemo(
     () => (revealedSet instanceof Set ? revealedSet : new Set(revealedSet || [])),
     [revealedSet]
@@ -153,14 +168,15 @@ const InlineUnderscoreBlank = forwardRef(function InlineUnderscoreBlank(
 
   return (
     <span
-      className={`relative inline-flex cursor-text items-center align-baseline rounded-lg border-b-2 transition-colors ${
+      className={`relative inline-flex max-w-full flex-wrap cursor-text items-center align-baseline rounded-lg border-b-2 transition-colors ${
         isLg
-          ? 'flex-wrap justify-center gap-1.5 px-3 py-2.5 shadow-xs'
-          : 'mx-1 gap-[3px] px-2 py-0.5'
+          ? 'justify-center gap-1.5 px-3 py-2.5 shadow-xs'
+          : 'mx-0.5 my-0.5 gap-[2px] px-2 py-1 sm:mx-1 sm:my-0 sm:gap-[3px] sm:py-0.5'
       } ${containerRing}`}
       onClick={() => {
+        onSelect?.();
         if (!disabled && !isSolved && !isGaveUp) {
-          ref?.current?.focus?.();
+          localInputRef.current?.focus?.();
         }
       }}
     >
@@ -181,8 +197,10 @@ const InlineUnderscoreBlank = forwardRef(function InlineUnderscoreBlank(
       {/* Visual char-by-char underscore slots */}
       <span
         aria-hidden="true"
-        className={`inline-flex items-baseline font-mono font-bold select-none ${
-          isLg ? 'flex-wrap justify-center gap-1.5 text-2xl sm:text-3xl' : 'gap-[3px] text-[15px] sm:text-base'
+        className={`inline-flex max-w-full flex-wrap items-baseline font-mono font-bold select-none ${
+          isLg
+            ? 'justify-center gap-1.5 text-2xl sm:text-3xl'
+            : 'gap-[2px] text-[15px] sm:gap-[3px] sm:text-base'
         }`}
       >
         {state.cells.map((cell) => {
@@ -204,7 +222,7 @@ const InlineUnderscoreBlank = forwardRef(function InlineUnderscoreBlank(
               <span
                 key={cell.idx}
                 className={`inline-flex items-center justify-center rounded border-b-2 border-amber-400 bg-amber-50/90 text-amber-900 dark:border-amber-500 dark:bg-amber-950/50 dark:text-amber-200 ${
-                  isLg ? 'h-11 min-w-[2.1rem] px-1' : 'min-w-[1.05em] px-0.5'
+                  isLg ? 'h-11 min-w-[2.1rem] px-1' : 'min-w-[0.92em] px-0.5 sm:min-w-[1.05em]'
                 }`}
               >
                 {cell.display}
@@ -217,7 +235,7 @@ const InlineUnderscoreBlank = forwardRef(function InlineUnderscoreBlank(
               <span
                 key={cell.idx}
                 className={`inline-flex items-center justify-center rounded border-b-2 border-rose-600 bg-rose-100 text-rose-700 dark:border-rose-400 dark:bg-rose-900/60 dark:text-rose-200 ${
-                  isLg ? 'h-11 min-w-[2.1rem] px-1' : 'min-w-[1.05em] px-0.5'
+                  isLg ? 'h-11 min-w-[2.1rem] px-1' : 'min-w-[0.92em] px-0.5 sm:min-w-[1.05em]'
                 }`}
               >
                 {cell.display}
@@ -233,7 +251,7 @@ const InlineUnderscoreBlank = forwardRef(function InlineUnderscoreBlank(
                   isSolved
                     ? 'border-emerald-500 bg-emerald-100/70 text-emerald-900 dark:border-emerald-400 dark:bg-emerald-900/50 dark:text-emerald-200'
                     : 'border-emerald-400/80 text-stone-900 dark:border-emerald-500/70 dark:text-stone-100'
-                } ${isLg ? 'h-11 min-w-[2.1rem] px-1' : 'min-w-[1.05em] px-0.5'}`}
+                } ${isLg ? 'h-11 min-w-[2.1rem] px-1' : 'min-w-[0.92em] px-0.5 sm:min-w-[1.05em]'}`}
               >
                 {cell.display}
               </span>
@@ -249,7 +267,7 @@ const InlineUnderscoreBlank = forwardRef(function InlineUnderscoreBlank(
                 isCaret
                   ? 'border-blue-600 bg-blue-50/70 text-blue-600 dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300'
                   : 'border-stone-400 text-stone-400 dark:border-stone-500 dark:text-stone-500'
-              } ${isLg ? 'h-11 min-w-[2.1rem] px-1' : 'min-w-[1.05em] px-0.5'}`}
+              } ${isLg ? 'h-11 min-w-[2.1rem] px-1' : 'min-w-[0.92em] px-0.5 sm:min-w-[1.05em]'}`}
             >
               _
             </span>
@@ -259,7 +277,7 @@ const InlineUnderscoreBlank = forwardRef(function InlineUnderscoreBlank(
 
       {/* Transparent overlay input for smooth keyboard, backspace, paste & mobile IME */}
       <input
-        ref={ref}
+        ref={setRefs}
         type="text"
         value={typedValue}
         disabled={disabled || isSolved || isGaveUp}
@@ -267,11 +285,12 @@ const InlineUnderscoreBlank = forwardRef(function InlineUnderscoreBlank(
         onFocus={onFocus}
         onKeyDown={onKeyDown}
         aria-label={ariaLabel}
+        enterKeyHint={enterKeyHint}
         autoComplete="off"
         autoCapitalize="none"
         autoCorrect="off"
         spellCheck={false}
-        className="absolute inset-0 h-full w-full cursor-text bg-transparent text-transparent caret-transparent focus:outline-none disabled:cursor-default"
+        className="absolute inset-0 h-full w-full cursor-text bg-transparent text-base text-transparent caret-transparent focus:outline-none disabled:cursor-default"
       />
     </span>
   );

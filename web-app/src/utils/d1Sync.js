@@ -17,6 +17,7 @@ export const D1_STORAGE_KEYS = {
 const SYNC_ENDPOINT = cloudApiUrl('/api/sync');
 const MIRROR_ENDPOINT = cloudApiUrl('/api/mirror');
 const MIGRATE_CHUNK_SIZE = 50;
+const d1SyncChains = new Map();
 
 export function getSyncBackend() {
   try {
@@ -123,6 +124,39 @@ function saveD1State(lang, words, serverTime) {
   writeCursorMap(map);
 }
 
+/**
+ * Optimistically patch a single word in the local D1 cache without advancing `since`.
+ */
+export function patchD1CachedWord({ id, patch, lang = 'English' } = {}) {
+  if (!id || !patch) return;
+  patchD1CachedWords({ patches: [{ id, patch }], lang });
+}
+
+/**
+ * Optimistically patch multiple words in the local D1 cache without advancing `since`.
+ */
+export function patchD1CachedWords({ patches = [], lang = 'English' } = {}) {
+  if (!Array.isArray(patches) || patches.length === 0) return;
+  const key = buildCursorKey(lang);
+  const map = readCursorMap();
+  const entry = map[key];
+  if (!entry || !Array.isArray(entry.words)) return;
+
+  const byId = new Map();
+  for (const item of patches) {
+    if (item?.id && item?.patch) {
+      byId.set(item.id, item.patch);
+    }
+  }
+  if (byId.size === 0) return;
+
+  map[key] = {
+    words: entry.words.map((w) => (byId.has(w?.id) ? { ...w, ...byId.get(w.id) } : w)),
+    since: Number(entry.since) || 0,
+  };
+  writeCursorMap(map);
+}
+
 function makeClientOpId(prefix = 'op') {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -156,40 +190,58 @@ async function fetchD1Json(url, options = {}) {
 
 /**
  * Push ops (and/or pull delta since cursor) via POST /api/sync.
+ * Serialized per user+lang scope so concurrent requests never read a stale `since` cursor.
  */
-export async function syncD1({
+export function syncD1({
   lang = 'English',
   ops = [],
   forceFull = false,
   keepalive = false,
 } = {}) {
-  const current = getD1Cursor(lang);
-  const since = forceFull ? 0 : current.since;
+  const scopeKey = buildCursorKey(lang);
+  const prevChain = d1SyncChains.get(scopeKey) || Promise.resolve();
 
-  const json = await fetchD1Json(SYNC_ENDPOINT, {
-    method: 'POST',
-    keepalive,
-    body: JSON.stringify({
-      lang,
-      since,
-      clientToday: getTodayDateString(),
-      sm2Mode: getSm2Mode(),
-      ops,
-    }),
-  });
+  const run = async () => {
+    const current = getD1Cursor(lang);
+    const since = forceFull ? 0 : current.since;
 
-  const mergedWords = mergeDelta(
-    current.words,
-    json.upserted,
-    json.deletedIds,
-    Boolean(json.fullSync)
-  );
-  saveD1State(lang, mergedWords, json.serverTime);
+    const json = await fetchD1Json(SYNC_ENDPOINT, {
+      method: 'POST',
+      keepalive,
+      body: JSON.stringify({
+        lang,
+        since,
+        clientToday: getTodayDateString(),
+        sm2Mode: getSm2Mode(),
+        ops,
+      }),
+    });
 
-  return {
-    ...json,
-    words: mergedWords,
+    const mergedWords = mergeDelta(
+      current.words,
+      json.upserted,
+      json.deletedIds,
+      Boolean(json.fullSync)
+    );
+    saveD1State(lang, mergedWords, json.serverTime);
+
+    return {
+      ...json,
+      words: mergedWords,
+    };
   };
+
+  const nextChain = prevChain.catch(() => {}).then(run);
+  d1SyncChains.set(scopeKey, nextChain);
+  nextChain
+    .finally(() => {
+      if (d1SyncChains.get(scopeKey) === nextChain) {
+        d1SyncChains.delete(scopeKey);
+      }
+    })
+    .catch(() => {});
+
+  return nextChain;
 }
 
 export async function pullD1Words({
@@ -236,7 +288,59 @@ export async function pushD1Review({ payload, lang = 'English', keepalive = fals
   };
   const res = await syncD1({ lang, ops: [op], keepalive });
   const first = Array.isArray(res.results) ? res.results[0] : null;
+  if (first && first.ok === false) {
+    const err = new Error(first.error || 'D1 review failed.');
+    err.code = first.code || 'D1_OP_ERROR';
+    throw err;
+  }
   return first?.item || null;
+}
+
+/**
+ * Push multiple REVIEW operations to D1 in a single atomic round-trip.
+ */
+export async function pushD1ReviewsBatch({
+  reviews = [],
+  lang = 'English',
+  keepalive = false,
+} = {}) {
+  const list = Array.isArray(reviews) ? reviews.filter((r) => r && r.id) : [];
+  if (list.length === 0) {
+    return { results: [], items: [], failedOps: [], words: getD1Cursor(lang).words };
+  }
+
+  const today = getTodayDateString();
+  const defaultMode = getSm2Mode();
+  const ops = list.map((payload, idx) => ({
+    clientOpId: makeClientOpId(`revb${idx}`),
+    type: 'REVIEW',
+    payload: {
+      ...payload,
+      sm2Mode: payload.sm2Mode || defaultMode,
+      reviewDate: payload.reviewDate || today,
+      clientToday: today,
+    },
+  }));
+
+  const opIdToWordId = new Map(ops.map((op, idx) => [op.clientOpId, list[idx].id]));
+  const res = await syncD1({ lang, ops, keepalive });
+  const results = Array.isArray(res.results) ? res.results : [];
+  const items = [];
+  const failedOps = [];
+
+  for (const r of results) {
+    if (r?.ok) {
+      if (r.item) items.push(r.item);
+    } else if (r?.ok === false) {
+      failedOps.push({
+        id: opIdToWordId.get(r.clientOpId) || '',
+        code: r.code || 'D1_OP_ERROR',
+        error: r.error || 'D1 review failed.',
+      });
+    }
+  }
+
+  return { results, items, failedOps, words: res.words };
 }
 
 export async function pushD1Delete({ id, lang = 'English', keepalive = false }) {

@@ -1,10 +1,12 @@
-import { Settings } from 'lucide-react';
+import { Settings, Swords } from 'lucide-react';
 
 export default function PopupHeader({
   view,
   uiLang,
   t,
   showSettingsButton = true,
+  showBattleButton = false,
+  onOpenBattleMode,
   onChangeUiLang,
   onToggleSettings,
 }) {
@@ -53,6 +55,18 @@ export default function PopupHeader({
               );
             })}
           </div>
+
+          {showBattleButton && typeof onOpenBattleMode === 'function' && (
+            <button
+              type="button"
+              onClick={onOpenBattleMode}
+              aria-label={t.battleModeTooltip}
+              title={t.battleModeTooltip}
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-amber-300/90 bg-amber-50 text-amber-800 transition-all hover:border-amber-400 hover:bg-amber-100 active:scale-95 focus-visible:outline-2 focus-visible:outline-blue-700"
+            >
+              <Swords className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
 
           {showSettingsButton && (
             <button

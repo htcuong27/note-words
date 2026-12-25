@@ -40,7 +40,7 @@ export default function TitlebarNav({
   return (
     <header
       data-tauri-drag-region
-      className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-stone-200/90 bg-[var(--nw-bg)]/92 pr-4 pl-20 backdrop-blur-md"
+      className="relative z-30 flex h-13 shrink-0 overscroll-none items-center justify-between gap-3 border-b border-stone-200/90 bg-[var(--nw-bg)]/92 pr-4 pl-20 backdrop-blur-md"
     >
       {/* Left: Brand + Mode pill */}
       <div data-tauri-drag-region className="flex min-w-0 items-center gap-2.5">

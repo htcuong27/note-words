@@ -55,6 +55,7 @@ export default function Popup() {
   const [webHighlightEnabled, setWebHighlightEnabled] = useState(false);
   const [webHighlightScope, setWebHighlightScope] = useState('due_only');
   const [currentHostname, setCurrentHostname] = useState('');
+  const [currentWindowId, setCurrentWindowId] = useState(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [undoEntry, setUndoEntry] = useState(null);
   const [availableLangs, setAvailableLangs] = useState([]);
@@ -71,20 +72,31 @@ export default function Popup() {
   const saveRedirectTimerRef = useRef(null);
   const undoEntryRef = useRef(null);
   const undoTimerRef = useRef(null);
+  const inflightReviewPromisesRef = useRef(new Set());
+  const pendingRatedIdsRef = useRef(new Set());
 
   const commitPendingReview = useCallback((entry) => {
-    if (!entry) return;
-    submitReviewWord({
-      lang: entry.sheetLang || sheetLangRef.current || DEFAULT_SHEET_LANG,
-      id: entry.item.id,
-      word: entry.item.word,
-      repetition: entry.sm2.repetition,
-      interval: entry.sm2.interval,
-      easeFactor: entry.sm2.easeFactor,
-      nextReviewDate: entry.sm2.nextReviewDate,
-      lastReviewedAt: entry.sm2.lastReviewedAt,
-      quality: entry.quality,
+    if (!entry) return Promise.resolve();
+    const wordId = entry.item.id;
+    pendingRatedIdsRef.current.add(wordId);
+    const promise = Promise.resolve(
+      submitReviewWord({
+        lang: entry.sheetLang || sheetLangRef.current || DEFAULT_SHEET_LANG,
+        id: wordId,
+        word: entry.item.word,
+        repetition: entry.sm2.repetition,
+        interval: entry.sm2.interval,
+        easeFactor: entry.sm2.easeFactor,
+        nextReviewDate: entry.sm2.nextReviewDate,
+        lastReviewedAt: entry.sm2.lastReviewedAt,
+        quality: entry.quality,
+      })
+    ).finally(() => {
+      inflightReviewPromisesRef.current.delete(promise);
+      pendingRatedIdsRef.current.delete(wordId);
     });
+    inflightReviewPromisesRef.current.add(promise);
+    return promise;
   }, []);
 
   const flushUndoEntry = useCallback(() => {
@@ -96,8 +108,9 @@ export default function Popup() {
     if (pending) {
       undoEntryRef.current = null;
       setUndoEntry(null);
-      commitPendingReview(pending);
+      return commitPendingReview(pending);
     }
+    return Promise.resolve();
   }, [commitPendingReview]);
 
   const t = getPopupTranslations(uiLang);
@@ -307,7 +320,14 @@ export default function Popup() {
           const nextWords = Array.isArray(changes.CACHED_DUE_WORDS.newValue)
             ? changes.CACHED_DUE_WORDS.newValue
             : [];
-          setDueWords(nextWords);
+          const undoId = undoEntryRef.current?.item?.id;
+          const filtered = nextWords.filter(
+            (w) =>
+              w &&
+              w.id !== undoId &&
+              !pendingRatedIdsRef.current.has(w.id)
+          );
+          setDueWords(filtered);
           setLastUpdatedAt(
             Number(changes.CACHED_DUE_UPDATED_AT?.newValue) || Date.now()
           );
@@ -465,7 +485,7 @@ export default function Popup() {
   }, []);
 
   const handleRateWord = useCallback(
-    (item, quality) => {
+    (item, quality, { immediate = false } = {}) => {
       // Flush any previous pending undo review immediately
       if (undoTimerRef.current !== null) {
         clearTimeout(undoTimerRef.current);
@@ -474,6 +494,7 @@ export default function Popup() {
       if (undoEntryRef.current) {
         commitPendingReview(undoEntryRef.current);
         undoEntryRef.current = null;
+        setUndoEntry(null);
       }
 
       const sm2 = calculateSM2(item, quality);
@@ -496,6 +517,13 @@ export default function Popup() {
         intervalLabel,
         sheetLang: sheetLangRef.current,
       };
+
+      // In Mini Drill mode (no Undo banner), commit immediately so closing popup or refreshing cannot lose it
+      if (immediate) {
+        return commitPendingReview(entry);
+      }
+
+      pendingRatedIdsRef.current.add(item.id);
       undoEntryRef.current = entry;
       setUndoEntry(entry);
 
@@ -508,6 +536,7 @@ export default function Popup() {
           commitPendingReview(current);
         }
       }, UNDO_WINDOW_MS);
+      return Promise.resolve();
     },
     [commitPendingReview]
   );
@@ -520,6 +549,7 @@ export default function Popup() {
     const pending = undoEntryRef.current;
     if (!pending) return;
     undoEntryRef.current = null;
+    pendingRatedIdsRef.current.delete(pending.item.id);
     setUndoEntry(null);
 
     setDueWords((prev) => {
@@ -638,6 +668,45 @@ export default function Popup() {
     }
   };
 
+  useEffect(() => {
+    if (typeof chrome !== 'undefined' && chrome.windows?.getCurrent) {
+      chrome.windows
+        .getCurrent()
+        .then((win) => {
+          if (win?.id !== undefined) setCurrentWindowId(win.id);
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  const canOpenSidePanel =
+    typeof chrome !== 'undefined' && typeof chrome.sidePanel?.open === 'function';
+
+  const handleOpenBattleMode = useCallback(() => {
+    if (!canOpenSidePanel) return;
+    const targetWindowId = currentWindowId;
+    if (targetWindowId !== null) {
+      chrome.sidePanel
+        .open({ windowId: targetWindowId })
+        .then(() => {
+          window.close();
+        })
+        .catch(() => {});
+      return;
+    }
+    chrome.windows
+      .getCurrent()
+      .then((win) => {
+        if (win?.id !== undefined) {
+          return chrome.sidePanel.open({ windowId: win.id }).then(() => {
+            window.close();
+          });
+        }
+        return undefined;
+      })
+      .catch(() => {});
+  }, [canOpenSidePanel, currentWindowId]);
+
   const isConfigured = syncBackend === 'd1' || Boolean(gasUrl.trim());
   const isAuthenticated = Boolean(
     authSession?.sessionToken || authSession?.idToken || authSession?.profileToken
@@ -661,6 +730,8 @@ export default function Popup() {
         uiLang={uiLang}
         t={t}
         showSettingsButton={isReady}
+        showBattleButton={canOpenSidePanel}
+        onOpenBattleMode={handleOpenBattleMode}
         onChangeUiLang={handleChangeUiLang}
         onToggleSettings={() => {
           setErrorMsg('');
@@ -699,9 +770,15 @@ export default function Popup() {
               undoEntry={undoEntry}
               t={t}
               onToggleShowMeanings={() => setShowMeanings((prev) => !prev)}
-              onRefresh={() =>
-                fetchDueWords(gasUrl, sheetLang, uiLang, { force: true })
-              }
+              onRefresh={async () => {
+                await flushUndoEntry();
+                if (inflightReviewPromisesRef.current.size > 0) {
+                  await Promise.allSettled(
+                    Array.from(inflightReviewPromisesRef.current)
+                  );
+                }
+                await fetchDueWords(gasUrl, sheetLang, uiLang, { force: true });
+              }}
               onFlushPending={handleFlushPending}
               onResumeCapture={handleResumeCapture}
               onEnableCurrentSite={handleToggleCurrentSite}

@@ -77,6 +77,7 @@ export default function ClozePassagePractice({
   words,
   lang,
   uiLang,
+  remainingCount = 0,
   onSaved,
   onBack,
   onPickAnotherSet,
@@ -90,6 +91,8 @@ export default function ClozePassagePractice({
   const [submitted, setSubmitted] = useState(false);
   const [ratingsBySlot, setRatingsBySlot] = useState({});
   const [saving, setSaving] = useState(false);
+  const [savingAction, setSavingAction] = useState(null); // 'continue' | 'done' | null
+  const [saveError, setSaveError] = useState('');
   const [resultsBySlot, setResultsBySlot] = useState({});
   const [solvedSlots, setSolvedSlots] = useState(() => new Set());
   const inputRefs = useRef({});
@@ -238,17 +241,25 @@ export default function ClozePassagePractice({
     setSubmitted(true);
   };
 
-  const handleSaveResults = async () => {
+  const handleSaveResults = async (action = 'done') => {
     setSaving(true);
+    setSavingAction(action);
+    setSaveError('');
     try {
-      for (let i = 0; i < words.length; i += 1) {
-        const w = words[i];
-        const q = ratingsBySlot[i] || 3;
-        await api.reviewWord(w.id, q, lang).catch(() => {});
-      }
-      onSaved?.();
+      const items = words.map((w, idx) => ({
+        id: w.id,
+        quality: ratingsBySlot[idx] || 3,
+      }));
+      await api.reviewWordsBatch(items, lang);
+      onSaved?.(
+        action,
+        words.map((w) => w.id)
+      );
+    } catch (err) {
+      setSaveError(String(err || 'Failed to save review results.'));
     } finally {
       setSaving(false);
+      setSavingAction(null);
     }
   };
 
@@ -592,16 +603,54 @@ export default function ClozePassagePractice({
               })}
             </div>
 
-            <div className="flex justify-end pt-2">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleSaveResults}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-800 disabled:opacity-60"
-              >
-                {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                <span>{saving ? t.passageSavingBtn : t.passageSaveContinueBtn}</span>
-              </button>
+            {saveError && (
+              <p role="alert" className="text-right text-xs font-medium text-rose-700">
+                {saveError}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+              {remainingCount > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSaveResults('done')}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-60"
+                  >
+                    {saving && savingAction === 'done' && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    )}
+                    <span>
+                      {saving && savingAction === 'done' ? t.passageSavingBtn : t.passageSaveDoneBtn}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSaveResults('continue')}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-800 disabled:opacity-60"
+                  >
+                    {saving && savingAction === 'continue' && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    )}
+                    <span>
+                      {saving && savingAction === 'continue'
+                        ? t.passageSavingBtn
+                        : t.passageSaveNextBtn}
+                    </span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleSaveResults('done')}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-800 disabled:opacity-60"
+                >
+                  {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                  <span>{saving ? t.passageSavingBtn : t.passageSaveContinueBtn}</span>
+                </button>
+              )}
             </div>
           </div>
         )}

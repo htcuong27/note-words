@@ -27,9 +27,15 @@ import {
   getTodayDateString,
   normalizeGasUrl,
 } from '../utils/common';
+import { analyzeCapturedWord, detectContextPhrase } from './battleAnalyzer';
 
 const ALARM_NAME = 'notewords-refresh-due-badge';
 const CONTEXT_MENU_ID = 'notewords-save-selection';
+const BATTLE_CONTEXT_MENU_ID = 'notewords-open-battle-mode';
+const BATTLE_PORT_NAME = 'notewords-battle-panel';
+const BATTLE_STATE_ACTIVE_KEY = 'BATTLE_MODE_ACTIVE';
+const BATTLE_STATE_PAUSED_KEY = 'BATTLE_MODE_PAUSED';
+const BATTLE_INDEX_PREFIX = 'BATTLE_INDEX_';
 const BADGE_BG_COLOR = '#2563eb';
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const QUICK_RETRY_DELAY_MS = 1200;
@@ -43,6 +49,8 @@ const D1_MAX_OPS_PER_BATCH = 100;
 
 const PENDING_SAVES_KEY = 'PENDING_WORD_SAVES';
 const PENDING_REVIEWS_KEY = 'PENDING_REVIEW_UPDATES';
+const WEB_HL_REVIEWED_TODAY_KEY = 'WEB_HL_REVIEWED_TODAY_V1';
+const WEB_HL_REVIEWED_TODAY_MAX = 500;
 const WEB_APP_TAB_PATTERNS = [
   'https://note-word.pages.dev/*',
   'https://*.note-word.pages.dev/*',
@@ -66,8 +74,178 @@ const ALL_CACHE_TTL_MS = 30 * 60 * 1000;
 const inflightDueSyncs = new Map();
 const inflightAllSyncs = new Map();
 const inflightWordSaves = new Map();
+const inflightReviews = new Set();
+const d1SyncChains = new Map();
 let inflightPendingFlush = null;
 let inflightReviewFlush = null;
+
+// Ephemeral Battle Mode port registry & per-tab AbortControllers (durable flags live in chrome.storage.session)
+const battlePorts = new Set();
+const tabAbortControllers = new Map();
+
+function createTabAbortSignal(tabId, timeoutMs = 6000) {
+  const controller = new AbortController();
+  const key = tabId !== undefined && tabId !== null ? String(tabId) : '__global__';
+  let set = tabAbortControllers.get(key);
+  if (!set) {
+    set = new Set();
+    tabAbortControllers.set(key, set);
+  }
+  set.add(controller);
+
+  let timer = null;
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      controller.abort();
+    }, timeoutMs);
+  }
+
+  const cleanup = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    const currSet = tabAbortControllers.get(key);
+    if (currSet) {
+      currSet.delete(controller);
+      if (currSet.size === 0) tabAbortControllers.delete(key);
+    }
+  };
+
+  return { signal: controller.signal, cleanup };
+}
+
+function broadcastToBattlePorts(message) {
+  for (const port of battlePorts) {
+    try {
+      port.postMessage(message);
+    } catch {
+      battlePorts.delete(port);
+    }
+  }
+}
+
+async function getBattleSessionState() {
+  if (!chrome.storage?.session) {
+    return { active: battlePorts.size > 0, paused: false };
+  }
+  try {
+    const data = await chrome.storage.session.get([
+      BATTLE_STATE_ACTIVE_KEY,
+      BATTLE_STATE_PAUSED_KEY,
+    ]);
+    return {
+      active: Boolean(data[BATTLE_STATE_ACTIVE_KEY]),
+      paused: Boolean(data[BATTLE_STATE_PAUSED_KEY]),
+    };
+  } catch {
+    return { active: battlePorts.size > 0, paused: false };
+  }
+}
+
+async function syncBattleStateToTab(tabId) {
+  if (tabId === undefined || tabId === null) return;
+  const state = await getBattleSessionState();
+  try {
+    await chrome.tabs.sendMessage(tabId, {
+      type: 'BATTLE_STATE_SYNC',
+      active: state.active,
+      paused: state.paused,
+    });
+  } catch {
+    // Ignore tabs where content script is unavailable
+  }
+}
+
+async function broadcastBattleStateToAllTabs(active, paused) {
+  if (!chrome.tabs?.query) return;
+  try {
+    const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    for (const tab of tabs) {
+      if (tab?.id === undefined) continue;
+      chrome.tabs
+        .sendMessage(tab.id, {
+          type: 'BATTLE_STATE_SYNC',
+          active: Boolean(active),
+          paused: Boolean(paused),
+        })
+        .catch(() => {});
+    }
+  } catch {
+    // Ignore query errors
+  }
+}
+
+function abortTabWork(tabId, reason = 'navigated') {
+  const key = tabId !== undefined && tabId !== null ? String(tabId) : '__global__';
+  const set = tabAbortControllers.get(key);
+  if (set) {
+    for (const controller of set) {
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort errors
+      }
+    }
+    set.clear();
+    tabAbortControllers.delete(key);
+  }
+  if (tabId !== undefined && tabId !== null && chrome.storage?.session) {
+    chrome.storage.session.remove(`${BATTLE_INDEX_PREFIX}${tabId}`).catch(() => {});
+  }
+  if (battlePorts.size > 0) {
+    broadcastToBattlePorts({
+      type: 'BATTLE_TAB_RESET',
+      tabId,
+      reason,
+    });
+  }
+}
+
+function abortAllBattleWork(reason = 'panel_closed') {
+  for (const [, set] of tabAbortControllers.entries()) {
+    for (const controller of set) {
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort errors
+      }
+    }
+    set.clear();
+  }
+  tabAbortControllers.clear();
+  if (battlePorts.size > 0) {
+    broadcastToBattlePorts({
+      type: 'BATTLE_TAB_RESET',
+      tabId: null,
+      reason,
+    });
+  }
+}
+
+function isD1TerminalErrorCode(code) {
+  const upper = String(code || '').trim().toUpperCase();
+  return (
+    upper === 'NOT_FOUND' ||
+    upper === 'BAD_REQUEST' ||
+    upper === 'CONFLICT' ||
+    upper === 'DUPLICATE_WORD'
+  );
+}
+
+function runSerializedD1(scopeKey, fn) {
+  const prev = d1SyncChains.get(scopeKey) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  d1SyncChains.set(scopeKey, next);
+  next
+    .finally(() => {
+      if (d1SyncChains.get(scopeKey) === next) {
+        d1SyncChains.delete(scopeKey);
+      }
+    })
+    .catch(() => {});
+  return next;
+}
 
 function cleanWordText(raw) {
   return String(raw || '')
@@ -681,6 +859,10 @@ async function setupContextMenu(explicitUiLang) {
       uiLang === 'en'
         ? 'Save "%s" to NoteWords'
         : 'Lưu "%s" vào NoteWords';
+    const battleTitle =
+      uiLang === 'en'
+        ? 'Open Battle Mode (Side Panel)'
+        : 'Mở Chế độ Chiến đấu (Side Panel)';
 
     await chrome.contextMenus.removeAll();
     chrome.contextMenus.create(
@@ -691,6 +873,16 @@ async function setupContextMenu(explicitUiLang) {
       },
       () => {
         // Ignore benign duplicate-id runtime errors during fast SW restarts
+        void chrome.runtime.lastError;
+      }
+    );
+    chrome.contextMenus.create(
+      {
+        id: BATTLE_CONTEXT_MENU_ID,
+        title: battleTitle,
+        contexts: ['page', 'selection', 'video'],
+      },
+      () => {
         void chrome.runtime.lastError;
       }
     );
@@ -804,11 +996,12 @@ async function fetchAndSyncDueWords({ force = false } = {}) {
           'Content-Type': 'text/plain;charset=utf-8',
         },
         body: JSON.stringify({
-          action: 'GET_WORDS',
-          lang: sheetLang,
-          dueOnly: true,
-          ...buildAuthPayload(authSession),
-        }),
+        action: 'GET_WORDS',
+        lang: sheetLang,
+        dueOnly: true,
+        clientToday: getTodayDateString(),
+        ...buildAuthPayload(authSession),
+      }),
       });
 
       if (!response.ok) {
@@ -1239,6 +1432,47 @@ async function flushPendingReviewUpdates() {
   }
 }
 
+async function recordReviewedToday({ id, word }) {
+  try {
+    const todayStr = getTodayDateString();
+    const data = await chrome.storage.local.get([WEB_HL_REVIEWED_TODAY_KEY]);
+    const prev = data[WEB_HL_REVIEWED_TODAY_KEY];
+    const base =
+      prev && prev.date === todayStr
+        ? {
+            date: todayStr,
+            ids: Array.isArray(prev.ids) ? prev.ids : [],
+            words: Array.isArray(prev.words) ? prev.words : [],
+          }
+        : { date: todayStr, ids: [], words: [] };
+
+    const cleanId = id !== undefined && id !== null ? String(id).trim() : '';
+    const cleanWord = normalizeWordKey(word || '');
+
+    let changed = !prev || prev.date !== todayStr;
+    if (cleanId && !base.ids.includes(cleanId)) {
+      base.ids.push(cleanId);
+      if (base.ids.length > WEB_HL_REVIEWED_TODAY_MAX) {
+        base.ids = base.ids.slice(-WEB_HL_REVIEWED_TODAY_MAX);
+      }
+      changed = true;
+    }
+    if (cleanWord && !base.words.includes(cleanWord)) {
+      base.words.push(cleanWord);
+      if (base.words.length > WEB_HL_REVIEWED_TODAY_MAX) {
+        base.words = base.words.slice(-WEB_HL_REVIEWED_TODAY_MAX);
+      }
+      changed = true;
+    }
+
+    if (changed) {
+      await chrome.storage.local.set({ [WEB_HL_REVIEWED_TODAY_KEY]: base });
+    }
+  } catch {
+    // Non-fatal local storage update failure
+  }
+}
+
 async function handleReviewWord(payload) {
   const stored = await chrome.storage.sync.get([
     'GAS_WEB_APP_URL',
@@ -1280,52 +1514,102 @@ async function handleReviewWord(payload) {
   };
 
   const backendKey = syncBackend === 'd1' ? 'd1' : gasUrl;
-  // Update local due cache & badge immediately so popup/badge stay consistent
-  await removeWordFromDueCache(backendKey, lang, userEmail, id);
+  // Update local due cache, reviewed-today list & badge immediately across all open tabs
+  await Promise.all([
+    removeWordFromDueCache(backendKey, lang, userEmail, id),
+    recordReviewedToday({ id, word: reviewPayload.word }),
+  ]);
 
   if (syncBackend === 'd1') {
     const clientOpId = makeClientOpId('rev');
-    const since = await getD1Cursor(userEmail, lang);
-    let result = await postD1Sync(
-      authSession,
-      {
-        lang,
-        since,
-        ops: [
-          {
-            clientOpId,
-            type: 'REVIEW',
-            payload: {
-              id,
-              repetition: reviewPayload.repetition,
-              interval: reviewPayload.interval,
-              easeFactor: reviewPayload.easeFactor,
-              nextReviewDate: reviewPayload.nextReviewDate,
-              lastReviewedAt: reviewPayload.lastReviewedAt,
-              quality: reviewPayload.quality,
-              reviewDate: getTodayDateString(),
+    const scopeKey = buildD1ScopeKey(userEmail, lang);
+    const result = await runSerializedD1(scopeKey, async () => {
+      const since = await getD1Cursor(userEmail, lang);
+      const res = await postD1Sync(
+        authSession,
+        {
+          lang,
+          since,
+          ops: [
+            {
+              clientOpId,
+              type: 'REVIEW',
+              payload: {
+                id,
+                repetition: reviewPayload.repetition,
+                interval: reviewPayload.interval,
+                easeFactor: reviewPayload.easeFactor,
+                nextReviewDate: reviewPayload.nextReviewDate,
+                lastReviewedAt: reviewPayload.lastReviewedAt,
+                quality: reviewPayload.quality,
+                reviewDate: getTodayDateString(),
+              },
             },
-          },
-        ],
-      },
-      uiLang
-    );
+          ],
+        },
+        uiLang
+      );
 
-    if (!result.ok && isRetryableResponse(result)) {
-      await enqueuePendingReviewUpdate({
-        key: `${buildCacheKey('d1', lang, userEmail)}::${id}`,
-        syncBackend: 'd1',
-        gasUrl: 'd1',
-        clientOpId,
-        email: userEmail,
-        ...reviewPayload,
-        lastError: result.error || '',
+      if (!res.ok) {
+        return res;
+      }
+
+      const opResult = Array.isArray(res.data?.results) ? res.data.results[0] : null;
+      if (opResult && opResult.ok === false) {
+        return {
+          ok: false,
+          code: opResult.code || 'D1_OP_ERROR',
+          error: opResult.error || 'D1 review failed',
+          opFailed: true,
+        };
+      }
+
+      const merged = await mergeD1Delta(userEmail, lang, res.data);
+      const pendingReviews = await getPendingReviewUpdates();
+      const pendingIds = new Set(
+        pendingReviews
+          .filter(
+            (p) =>
+              p &&
+              (p.syncBackend === 'd1' || p.gasUrl === 'd1') &&
+              (p.lang || DEFAULT_SHEET_LANG) === lang &&
+              (!p.email || p.email === userEmail)
+          )
+          .map((p) => p.id)
+      );
+      const todayStr = getTodayDateString();
+      const dueWords = filterDueWords(merged, todayStr).filter(
+        (w) => !pendingIds.has(w.id)
+      );
+      await chrome.storage.local.set({
+        CACHED_DUE_WORDS: dueWords,
+        CACHED_DUE_UPDATED_AT: Date.now(),
+        CACHED_DUE_KEY: buildCacheKey('d1', lang, userEmail),
+        CACHED_DUE_DATE: todayStr,
       });
-      return { ok: true, queued: true };
-    }
-    if (!result.ok) return result;
+      await applyBadgeCount(dueWords.length);
+      return res;
+    });
 
-    await mergeD1Delta(userEmail, lang, result.data);
+    if (!result.ok) {
+      if (result.opFailed && isD1TerminalErrorCode(result.code)) {
+        return result;
+      }
+      if (result.opFailed || isRetryableResponse(result)) {
+        await enqueuePendingReviewUpdate({
+          key: `${buildCacheKey('d1', lang, userEmail)}::${id}`,
+          syncBackend: 'd1',
+          gasUrl: 'd1',
+          clientOpId,
+          email: userEmail,
+          ...reviewPayload,
+          lastError: result.error || '',
+        });
+        return { ok: true, queued: true };
+      }
+      return result;
+    }
+
     await notifyWebTabsReviewUpdated({
       id,
       word: reviewPayload.word,
@@ -1808,6 +2092,20 @@ async function handleSyncDueWordsFromWeb(payload) {
     }
 
     if (Array.isArray(payload?.dueWords)) {
+      const pendingReviews = await getPendingReviewUpdates();
+      const pendingIds = new Set(
+        pendingReviews
+          .filter(
+            (p) =>
+              p &&
+              (p.lang || DEFAULT_SHEET_LANG) === extSheetLang &&
+              (!p.email || p.email === authSession.email)
+          )
+          .map((p) => p.id)
+      );
+      const filteredDueWords = payload.dueWords.filter(
+        (w) => w && !pendingIds.has(w.id)
+      );
       const cacheKey = buildCacheKey(
         syncBackend === 'd1' ? 'd1' : extGasUrl,
         extSheetLang,
@@ -1816,15 +2114,15 @@ async function handleSyncDueWordsFromWeb(payload) {
       const todayStr = getTodayDateString();
       const updatedAt = Date.now();
       await chrome.storage.local.set({
-        CACHED_DUE_WORDS: payload.dueWords,
+        CACHED_DUE_WORDS: filteredDueWords,
         CACHED_DUE_UPDATED_AT: updatedAt,
         CACHED_DUE_KEY: cacheKey,
         CACHED_DUE_DATE: todayStr,
       });
-      await applyBadgeCount(payload.dueWords.length);
+      await applyBadgeCount(filteredDueWords.length);
       return {
         ok: true,
-        count: payload.dueWords.length,
+        count: filteredDueWords.length,
         updatedAt,
       };
     }
@@ -1866,47 +2164,179 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 });
 
 if (chrome.contextMenus?.onClicked) {
-  chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId === BATTLE_CONTEXT_MENU_ID) {
+      if (tab?.windowId !== undefined && chrome.sidePanel?.open) {
+        chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+      }
+      return;
+    }
     if (info.menuItemId !== CONTEXT_MENU_ID) return;
     const selectionText = cleanWordText(info.selectionText);
     if (!selectionText) return;
 
-    if (tab?.id !== undefined) {
-      try {
-        const res = await chrome.tabs.sendMessage(tab.id, {
-          type: 'SAVE_CURRENT_SELECTION',
-          selectionText,
-        });
-        if (res?.handled) return;
-      } catch {
-        // Content script unavailable (e.g. PDF viewer / restricted page) — save directly below
+    (async () => {
+      if (tab?.id !== undefined) {
+        try {
+          const res = await chrome.tabs.sendMessage(tab.id, {
+            type: 'SAVE_CURRENT_SELECTION',
+            selectionText,
+          });
+          if (res?.handled) return;
+        } catch {
+          // Content script unavailable (e.g. PDF viewer / restricted page) — save directly below
+        }
       }
-    }
 
-    await handleSaveWord({
-      word: selectionText,
-      context: selectionText,
-      sourceUrl: info.pageUrl || tab?.url || '',
-    });
+      await handleSaveWord({
+        word: selectionText,
+        context: selectionText,
+        sourceUrl: info.pageUrl || tab?.url || '',
+      });
+    })();
   });
 }
 
 if (chrome.commands?.onCommand) {
-  chrome.commands.onCommand.addListener(async (command) => {
+  chrome.commands.onCommand.addListener((command, tab) => {
+    if (command === 'open-battle-mode') {
+      if (tab?.windowId !== undefined && chrome.sidePanel?.open) {
+        chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+        return;
+      }
+      chrome.tabs
+        .query({ active: true, currentWindow: true })
+        .then(([activeTab]) => {
+          if (activeTab?.windowId !== undefined && chrome.sidePanel?.open) {
+            return chrome.sidePanel.open({ windowId: activeTab.windowId });
+          }
+          return undefined;
+        })
+        .catch(() => {});
+      return;
+    }
     if (command !== 'save-selected-word') return;
-    try {
-      const [activeTab] = await chrome.tabs.query({
-        active: true,
-        currentWindow: true,
-      });
-      if (activeTab?.id !== undefined) {
-        await chrome.tabs.sendMessage(activeTab.id, {
-          type: 'SAVE_CURRENT_SELECTION',
+    (async () => {
+      try {
+        const [activeTab] = await chrome.tabs.query({
+          active: true,
+          currentWindow: true,
+        });
+        if (activeTab?.id !== undefined) {
+          await chrome.tabs.sendMessage(activeTab.id, {
+            type: 'SAVE_CURRENT_SELECTION',
+          });
+        }
+      } catch {
+        // Ignore restricted tabs where content scripts cannot run
+      }
+    })();
+  });
+}
+
+if (chrome.runtime?.onConnect) {
+  chrome.runtime.onConnect.addListener((port) => {
+    if (port.name !== BATTLE_PORT_NAME) return;
+    battlePorts.add(port);
+
+    (async () => {
+      if (chrome.storage?.session) {
+        await chrome.storage.session.set({
+          [BATTLE_STATE_ACTIVE_KEY]: true,
         });
       }
-    } catch {
-      // Ignore restricted tabs where content scripts cannot run
+      const state = await getBattleSessionState();
+      await broadcastBattleStateToAllTabs(true, state.paused);
+      // Warm full vocabulary cache in the background for instant duplicate checks & ⭐ badges
+      fetchAllWordsForHighlight({ force: false }).catch(() => {});
+    })().catch(() => {});
+
+    port.onDisconnect.addListener(() => {
+      battlePorts.delete(port);
+      if (battlePorts.size === 0) {
+        abortAllBattleWork('panel_closed');
+        if (chrome.storage?.session) {
+          chrome.storage.session
+            .set({
+              [BATTLE_STATE_ACTIVE_KEY]: false,
+              [BATTLE_STATE_PAUSED_KEY]: false,
+            })
+            .catch(() => {});
+        }
+        broadcastBattleStateToAllTabs(false, false).catch(() => {});
+      }
+    });
+  });
+}
+
+if (chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.status === 'loading' || changeInfo.url) {
+      abortTabWork(tabId, 'navigated');
+      if (battlePorts.size > 0) {
+        broadcastToBattlePorts({
+          type: 'BATTLE_TAB_CHANGED',
+          tabId,
+          windowId: tab?.windowId ?? null,
+          url: changeInfo.url || tab?.url || '',
+          title: tab?.title || '',
+          favIconUrl: tab?.favIconUrl || '',
+          status: changeInfo.status || '',
+        });
+      }
+    } else if (changeInfo.status === 'complete' && battlePorts.size > 0) {
+      syncBattleStateToTab(tabId).catch(() => {});
+      broadcastToBattlePorts({
+        type: 'BATTLE_TAB_CHANGED',
+        tabId,
+        windowId: tab?.windowId ?? null,
+        url: tab?.url || '',
+        title: tab?.title || '',
+        favIconUrl: tab?.favIconUrl || '',
+        status: 'complete',
+      });
+    } else if (
+      (changeInfo.title !== undefined || changeInfo.favIconUrl !== undefined) &&
+      battlePorts.size > 0
+    ) {
+      broadcastToBattlePorts({
+        type: 'BATTLE_TAB_CHANGED',
+        tabId,
+        windowId: tab?.windowId ?? null,
+        url: tab?.url || '',
+        title: tab?.title || '',
+        favIconUrl: tab?.favIconUrl || '',
+        status: 'meta',
+      });
     }
+  });
+}
+
+if (chrome.tabs?.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    abortTabWork(tabId, 'closed');
+  });
+}
+
+if (chrome.tabs?.onActivated) {
+  chrome.tabs.onActivated.addListener((activeInfo) => {
+    if (battlePorts.size === 0) return;
+    const tabId = activeInfo?.tabId;
+    if (tabId === undefined) return;
+    syncBattleStateToTab(tabId).catch(() => {});
+    chrome.tabs
+      .get(tabId)
+      .then((tab) => {
+        broadcastToBattlePorts({
+          type: 'BATTLE_ACTIVE_TAB_CHANGED',
+          tabId,
+          windowId: activeInfo.windowId ?? tab?.windowId ?? null,
+          url: tab?.url || '',
+          title: tab?.title || '',
+          favIconUrl: tab?.favIconUrl || '',
+        });
+      })
+      .catch(() => {});
   });
 }
 
@@ -2013,6 +2443,7 @@ async function fetchAllWordsForHighlight({ force = false } = {}) {
           action: 'GET_WORDS',
           lang: sheetLang,
           dueOnly: false,
+          clientToday: getTodayDateString(),
           ...buildAuthPayload(authSession),
         }),
       });
@@ -2063,7 +2494,513 @@ async function fetchAllWordsForHighlight({ force = false } = {}) {
   }
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+async function removeWordFromAllCache(wordId, wordKey = '') {
+  try {
+    const cached = await chrome.storage.local.get(ALL_CACHE_STORAGE_KEYS);
+    if (!Array.isArray(cached.CACHED_ALL_WORDS)) return;
+    const next = cached.CACHED_ALL_WORDS.filter((w) => {
+      if (!w) return false;
+      if (wordId && w.id === wordId) return false;
+      if (!wordId && wordKey && normalizeWordKey(w.word) === wordKey) return false;
+      return true;
+    });
+    if (next.length !== cached.CACHED_ALL_WORDS.length) {
+      await chrome.storage.local.set({
+        CACHED_ALL_WORDS: next,
+        CACHED_ALL_UPDATED_AT: Date.now(),
+      });
+    }
+  } catch {
+    // Ignore cache update errors
+  }
+}
+
+async function postDeleteWordOnce(gasUrl, authSession, { lang, id }, uiLang) {
+  let response;
+  try {
+    response = await fetchWithTimeout(gasUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      credentials: 'omit',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify({
+        action: 'DELETE_WORD',
+        lang,
+        id,
+        clientToday: getTodayDateString(),
+        ...buildAuthPayload(authSession),
+      }),
+    });
+  } catch (err) {
+    const isTimeout =
+      err?.name === 'AbortError' || err?.message === 'REQUEST_TIMEOUT';
+    return {
+      ok: false,
+      code: isTimeout ? 'TIMEOUT' : 'NETWORK_ERROR',
+      error: isTimeout
+        ? uiLang === 'en'
+          ? 'Request to Google Apps Script timed out.'
+          : 'Yêu cầu tới Google Apps Script quá thời gian chờ.'
+        : err?.message || 'Network error',
+    };
+  }
+
+  if (!response.ok) {
+    return { ok: false, httpStatus: response.status, error: `HTTP ${response.status}` };
+  }
+  let json;
+  try {
+    json = await response.json();
+  } catch {
+    return { ok: false, code: 'INVALID_JSON', error: 'Invalid JSON response from GAS' };
+  }
+  if (json && json.success === false) {
+    if (json.code === 'UNAUTHORIZED') {
+      await clearStoredAuthSession();
+      await chrome.storage.local.remove([
+        ...CACHE_STORAGE_KEYS,
+        ...ALL_CACHE_STORAGE_KEYS,
+      ]);
+      await applyBadgeCount(0);
+    }
+    return { ok: false, code: json.code, error: json.error || 'Delete failed' };
+  }
+  return { ok: true, deletedId: json?.deletedId || id };
+}
+
+async function handleDeleteWord(payload) {
+  const id = String(payload?.id || '').trim();
+  const wordKey = normalizeWordKey(payload?.word || '');
+
+  // Always purge any matching unsynced item from the offline save queue first
+  if (wordKey || id) {
+    const pending = await getPendingWordSaves();
+    const filtered = pending.filter((item) => {
+      if (!item) return false;
+      if (id && item.id && item.id === id) return false;
+      if (wordKey && normalizeWordKey(item.word) === wordKey) return false;
+      return true;
+    });
+    if (filtered.length !== pending.length) {
+      await setPendingWordSaves(filtered);
+    }
+  }
+
+  if (!id) {
+    return { ok: true, localOnly: true };
+  }
+
+  const stored = await chrome.storage.sync.get([
+    'GAS_WEB_APP_URL',
+    'NOTE_WORD_LANG',
+    'UI_LANG',
+    SYNC_BACKEND_KEY,
+  ]);
+  const uiLang = stored.UI_LANG === 'en' ? 'en' : 'vi';
+  const syncBackend = normalizeSyncBackend(stored[SYNC_BACKEND_KEY]);
+  const gasUrl = normalizeGasUrl(stored.GAS_WEB_APP_URL);
+  const lang =
+    String(payload?.lang || stored.NOTE_WORD_LANG || DEFAULT_SHEET_LANG).trim() ||
+    DEFAULT_SHEET_LANG;
+
+  const authSession = await ensureFreshAuthSession(syncBackend === 'd1' ? '' : gasUrl);
+  const userEmail = String(authSession?.email || '').trim().toLowerCase();
+
+  // Optimistically remove from due/all caches so UI & highlighter stay instant
+  await removeWordFromDueCache(syncBackend === 'd1' ? 'd1' : gasUrl, lang, userEmail, id);
+  await removeWordFromAllCache(id, wordKey);
+
+  if (syncBackend === 'd1') {
+    if (!hasD1Token(authSession)) {
+      return { ok: false, code: 'UNAUTHORIZED' };
+    }
+    const clientOpId = makeClientOpId('del');
+    const scopeKey = buildD1ScopeKey(userEmail, lang);
+    return await runSerializedD1(scopeKey, async () => {
+      const since = await getD1Cursor(userEmail, lang);
+      const res = await postD1Sync(
+        authSession,
+        {
+          lang,
+          since,
+          ops: [{ clientOpId, type: 'DELETE', payload: { id } }],
+        },
+        uiLang
+      );
+      if (!res.ok) return res;
+      const merged = await mergeD1Delta(userEmail, lang, res.data);
+      const todayStr = getTodayDateString();
+      const dueWords = filterDueWords(merged, todayStr);
+      await chrome.storage.local.set({
+        CACHED_DUE_WORDS: dueWords,
+        CACHED_DUE_UPDATED_AT: Date.now(),
+        CACHED_DUE_KEY: buildCacheKey('d1', lang, userEmail),
+        CACHED_DUE_DATE: todayStr,
+      });
+      await applyBadgeCount(dueWords.length);
+      return { ok: true, deletedId: id };
+    });
+  }
+
+  if (!gasUrl) {
+    return { ok: false, code: 'MISSING_URL' };
+  }
+  if (!hasAuthToken(authSession)) {
+    return { ok: false, code: 'UNAUTHORIZED' };
+  }
+
+  let res = await postDeleteWordOnce(gasUrl, authSession, { lang, id }, uiLang);
+  if (
+    !res.ok &&
+    (res.code === 'LOCK_TIMEOUT' ||
+      (res.httpStatus && (res.httpStatus === 429 || res.httpStatus >= 500)))
+  ) {
+    await delay(QUICK_RETRY_DELAY_MS);
+    res = await postDeleteWordOnce(gasUrl, authSession, { lang, id }, uiLang);
+  }
+  return res;
+}
+
+async function getUserWordsForCrossRef() {
+  try {
+    const local = await chrome.storage.local.get(['CACHED_ALL_WORDS', 'CACHED_DUE_WORDS']);
+    const all = Array.isArray(local.CACHED_ALL_WORDS) ? local.CACHED_ALL_WORDS : [];
+    if (all.length > 0) return all;
+    return Array.isArray(local.CACHED_DUE_WORDS) ? local.CACHED_DUE_WORDS : [];
+  } catch {
+    return [];
+  }
+}
+
+async function getStoredPageIndex(tabId) {
+  if (tabId === undefined || tabId === null || !chrome.storage?.session) return null;
+  try {
+    const key = `${BATTLE_INDEX_PREFIX}${tabId}`;
+    const data = await chrome.storage.session.get([key]);
+    return data[key] || null;
+  } catch {
+    return null;
+  }
+}
+
+async function appendWordToAllCache(savedItem) {
+  if (!savedItem?.word) return;
+  try {
+    const cached = await chrome.storage.local.get(ALL_CACHE_STORAGE_KEYS);
+    if (!Array.isArray(cached.CACHED_ALL_WORDS)) return;
+    const savedKey = normalizeWordKey(savedItem.word);
+    const exists = cached.CACHED_ALL_WORDS.some(
+      (w) => w && ((savedItem.id && w.id === savedItem.id) || normalizeWordKey(w.word) === savedKey)
+    );
+    if (!exists) {
+      await chrome.storage.local.set({
+        CACHED_ALL_WORDS: [...cached.CACHED_ALL_WORDS, savedItem],
+        CACHED_ALL_UPDATED_AT: Date.now(),
+      });
+    }
+  } catch {
+    // Ignore cache update errors
+  }
+}
+
+async function handleBattleSaveLootWord(payload) {
+  const word = cleanWordText(payload?.word);
+  if (!word) {
+    return { ok: false, code: 'EMPTY_WORD', error: 'Empty word' };
+  }
+  const res = await handleSaveWord({
+    word,
+    meaning: String(payload?.meaning || '').trim(),
+    context: String(payload?.context || word).trim(),
+    sourceUrl: String(payload?.sourceUrl || '').trim(),
+  });
+  if (!res?.ok) {
+    return {
+      ok: false,
+      code: res?.code || 'SAVE_FAILED',
+      error: res?.error || 'Could not save word.',
+    };
+  }
+  if (!res.duplicate && res.data) {
+    await appendWordToAllCache(res.data);
+  }
+  return {
+    ok: true,
+    duplicate: Boolean(res.duplicate),
+    queued: Boolean(res.queued),
+    data: res.data || { word },
+  };
+}
+
+async function handleBattleCaptureWord(payload, sender) {
+  const word = cleanWordText(payload?.word);
+  if (!word) return { ok: false, error: 'Empty word' };
+
+  const captureId =
+    String(payload?.captureId || '').trim() || makeClientOpId('cap');
+  const tabId = payload?.tabId ?? sender?.tab?.id ?? null;
+  const context = String(payload?.context || word).trim().slice(0, 400);
+  const sourceUrl = String(payload?.sourceUrl || sender?.tab?.url || '').trim();
+  const sourceType = payload?.sourceType === 'video' ? 'video' : 'article';
+  const autoSave = Boolean(payload?.autoSave);
+  const timestampSec =
+    payload?.timestampSec !== undefined && payload?.timestampSec !== null
+      ? Number(payload.timestampSec)
+      : null;
+  const videoId = String(payload?.videoId || '').trim();
+  const pageTitle = String(payload?.pageTitle || sender?.tab?.title || '').trim();
+
+  // Instant synchronous phrase hint for zero-latency optimistic card render
+  const instantPhrase = detectContextPhrase(word, context);
+
+  // Immediately broadcast optimistic capture event to Side Panel (spring slide-in!)
+  broadcastToBattlePorts({
+    type: 'BATTLE_WORD_CAPTURED',
+    tabId,
+    item: {
+      captureId,
+      word,
+      context,
+      sourceUrl,
+      sourceType,
+      timestampSec,
+      videoId,
+      pageTitle,
+      phraseSuggestion: instantPhrase,
+      capturedAt: Date.now(),
+      status: autoSave ? 'saving' : 'loading',
+    },
+  });
+
+  const { signal, cleanup } = createTabAbortSignal(tabId, 12000);
+  try {
+    const [pageIndex, userWords] = await Promise.all([
+      getStoredPageIndex(tabId),
+      getUserWordsForCrossRef(),
+    ]);
+
+    // Check local notebook for existing word (case-insensitive)
+    const wordLower = normalizeWordKey(word);
+    const existingWord = Array.isArray(userWords)
+      ? userWords.find((uw) => uw && !uw.deleted && normalizeWordKey(uw.word) === wordLower)
+      : null;
+
+    let saveRes = null;
+    if (autoSave) {
+      saveRes = await handleBattleSaveLootWord({
+        word,
+        meaning: payload?.meaning || existingWord?.meaning || '',
+        context,
+        sourceUrl,
+      });
+    }
+
+    const baseData = saveRes?.data || existingWord || {};
+    const needLookup = !baseData.meaning || !baseData.phonetic;
+
+    const [lookupRes, analysis] = await Promise.all([
+      needLookup && !signal.aborted
+        ? handleLookupWord({ word }).catch(() => null)
+        : Promise.resolve(null),
+      analyzeCapturedWord({
+        word,
+        context,
+        pageIndex: sourceType === 'article' ? pageIndex : null,
+        userWords,
+        signal,
+      }).catch(() => ({
+        phraseSuggestion: instantPhrase,
+        inArticleEchoes: [],
+        similarExpressions: [],
+      })),
+    ]);
+
+    const isDup = autoSave ? Boolean(saveRes?.duplicate) : Boolean(existingWord);
+    const inDb = autoSave ? Boolean(saveRes?.ok) : Boolean(existingWord);
+    const resolvedStatus = autoSave
+      ? saveRes?.ok
+        ? saveRes.duplicate
+          ? 'duplicate'
+          : 'saved'
+        : 'error'
+      : existingWord
+        ? 'duplicate'
+        : 'draft';
+
+    const enrichedPatch = {
+      id: baseData.id || '',
+      word: baseData.word || word,
+      meaning: baseData.meaning || lookupRes?.data?.meaning || '',
+      phonetic: baseData.phonetic || lookupRes?.data?.phonetic || '',
+      partOfSpeech: baseData.partOfSpeech || lookupRes?.data?.partOfSpeech || '',
+      duplicate: isDup,
+      inDb,
+      queued: Boolean(saveRes?.queued),
+      error: autoSave && !saveRes?.ok ? saveRes?.error || '' : '',
+      status: resolvedStatus,
+      phraseSuggestion: analysis?.aborted
+        ? instantPhrase || null
+        : analysis?.phraseSuggestion || instantPhrase || null,
+      inArticleEchoes:
+        analysis?.aborted || !Array.isArray(analysis?.inArticleEchoes)
+          ? []
+          : analysis.inArticleEchoes,
+      similarExpressions:
+        analysis?.aborted || !Array.isArray(analysis?.similarExpressions)
+          ? []
+          : analysis.similarExpressions,
+    };
+
+    broadcastToBattlePorts({
+      type: 'BATTLE_WORD_ENRICHED',
+      tabId,
+      captureId,
+      patch: enrichedPatch,
+    });
+
+    return {
+      ok: autoSave ? Boolean(saveRes?.ok) : true,
+      captureId,
+      duplicate: isDup,
+      aborted: Boolean(analysis?.aborted),
+      data: enrichedPatch,
+      error: enrichedPatch.error || undefined,
+    };
+  } finally {
+    cleanup();
+  }
+}
+
+async function handleBattleExpandPhrase(payload) {
+  const phrase = cleanWordText(payload?.phrase);
+  if (!phrase) return { ok: false, error: 'Empty phrase' };
+
+  const saveToDb = payload?.saveToDb !== false;
+  const oldId = String(payload?.oldId || '').trim();
+  const oldWord = cleanWordText(payload?.oldWord || '');
+  const oldWasDuplicate = Boolean(payload?.oldDuplicate);
+
+  if (!saveToDb) {
+    const [lookup, userWords] = await Promise.all([
+      handleLookupWord({ word: phrase }).catch(() => null),
+      getUserWordsForCrossRef(),
+    ]);
+    const phraseLower = normalizeWordKey(phrase);
+    const existing = Array.isArray(userWords)
+      ? userWords.find((uw) => uw && !uw.deleted && normalizeWordKey(uw.word) === phraseLower)
+      : null;
+
+    return {
+      ok: true,
+      duplicate: Boolean(existing),
+      queued: false,
+      inDb: Boolean(existing),
+      status: existing ? 'duplicate' : 'draft',
+      data: {
+        id: existing?.id || '',
+        word: existing?.word || phrase,
+        meaning: existing?.meaning || lookup?.data?.meaning || '',
+        phonetic: existing?.phonetic || lookup?.data?.phonetic || '',
+        partOfSpeech: existing?.partOfSpeech || lookup?.data?.partOfSpeech || '',
+      },
+    };
+  }
+
+  const saveRes = await handleBattleSaveLootWord({
+    word: phrase,
+    context: payload?.context || phrase,
+    sourceUrl: payload?.sourceUrl || '',
+  });
+
+  if (!saveRes?.ok && !saveRes?.duplicate) {
+    return saveRes;
+  }
+
+  // Only delete the original single word if it was newly created by this capture
+  if (oldWord && oldWord.toLowerCase() !== phrase.toLowerCase() && !oldWasDuplicate && oldId) {
+    await handleDeleteWord({ id: oldId, word: oldWord }).catch(() => {});
+  }
+
+  const lookup =
+    saveRes?.data?.meaning && saveRes?.data?.phonetic
+      ? null
+      : await handleLookupWord({ word: phrase }).catch(() => null);
+
+  return {
+    ok: true,
+    duplicate: Boolean(saveRes?.duplicate),
+    queued: Boolean(saveRes?.queued),
+    inDb: true,
+    status: saveRes?.duplicate ? 'duplicate' : 'saved',
+    data: {
+      ...(saveRes?.data || {}),
+      word: saveRes?.data?.word || phrase,
+      meaning: saveRes?.data?.meaning || lookup?.data?.meaning || '',
+      phonetic: saveRes?.data?.phonetic || lookup?.data?.phonetic || '',
+      partOfSpeech: saveRes?.data?.partOfSpeech || lookup?.data?.partOfSpeech || '',
+    },
+  };
+}
+
+function getAiApiUrl() {
+  return getSyncApiUrl().replace(/\/api\/sync(?:\?.*)?$/, '/api/ai');
+}
+
+async function handleBattleGenerateAiPassage(payload, tabId) {
+  const stored = await chrome.storage.sync.get(['UI_LANG', 'GAS_WEB_APP_URL']);
+  const uiLang = payload?.uiLang === 'en' ? 'en' : stored.UI_LANG === 'en' ? 'en' : 'vi';
+  const authSession = await ensureFreshAuthSession(normalizeGasUrl(stored.GAS_WEB_APP_URL));
+  const bearer = getD1Bearer(authSession);
+  if (!bearer) {
+    return {
+      ok: false,
+      code: 'AI_NOT_CONFIGURED',
+      error:
+        uiLang === 'en'
+          ? 'Sign in with Google to use AI passage summaries.'
+          : 'Đăng nhập Google để dùng tóm tắt AI.',
+    };
+  }
+
+  const { signal, cleanup } = createTabAbortSignal(tabId, 20000);
+  try {
+    const res = await fetch(getAiApiUrl(), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${bearer}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        action: 'GENERATE_PASSAGE',
+        words: Array.isArray(payload?.words) ? payload.words.slice(0, 10) : [],
+        topic: String(payload?.topic || '').trim().slice(0, 100),
+        level: payload?.level || 'B2',
+        uiLang,
+      }),
+      signal,
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok) {
+      return {
+        ok: false,
+        code: json?.code || `HTTP_${res.status}`,
+        error: json?.error || `HTTP ${res.status}`,
+      };
+    }
+    return { ok: true, data: json.data, source: json.source, cached: Boolean(json.cached) };
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      return { ok: false, code: 'ABORTED', error: 'Cancelled' };
+    }
+    return { ok: false, code: 'NETWORK_ERROR', error: err?.message || 'Network error' };
+  } finally {
+    cleanup();
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || !message.type) {
     return false;
   }
@@ -2083,8 +3020,155 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'REVIEW_WORD') {
+  if (message.type === 'DELETE_WORD') {
     (async () => {
+      try {
+        const result = await handleDeleteWord(message.payload || {});
+        sendResponse(result);
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'Delete failed' });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'BATTLE_GET_STATE') {
+    (async () => {
+      const state = await getBattleSessionState();
+      sendResponse({ ok: true, ...state });
+    })();
+    return true;
+  }
+
+  if (message.type === 'BATTLE_SET_PAUSED') {
+    (async () => {
+      const paused = Boolean(message.paused);
+      if (chrome.storage?.session) {
+        await chrome.storage.session.set({ [BATTLE_STATE_PAUSED_KEY]: paused });
+      }
+      if (paused) {
+        if (message.tabId !== undefined && message.tabId !== null) {
+          abortTabWork(message.tabId, 'paused');
+        } else {
+          abortAllBattleWork('paused');
+        }
+      }
+      const state = await getBattleSessionState();
+      await broadcastBattleStateToAllTabs(state.active, paused);
+      broadcastToBattlePorts({
+        type: 'BATTLE_PAUSED_CHANGED',
+        paused,
+      });
+      sendResponse({ ok: true, active: state.active, paused });
+    })();
+    return true;
+  }
+
+  if (message.type === 'BATTLE_CANCEL_TAB_WORK') {
+    const tabId = message.tabId ?? sender?.tab?.id ?? null;
+    abortTabWork(tabId, message.reason || 'cancelled');
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.type === 'BATTLE_STORE_PAGE_INDEX') {
+    (async () => {
+      const tabId = sender?.tab?.id;
+      if (tabId !== undefined && message.index) {
+        if (chrome.storage?.session) {
+          await chrome.storage.session.set({
+            [`${BATTLE_INDEX_PREFIX}${tabId}`]: message.index,
+          });
+        }
+        const paragraphCount = Array.isArray(message.index.paragraphs)
+          ? message.index.paragraphs.length
+          : 0;
+        const tokenCount =
+          message.index.tokens && typeof message.index.tokens === 'object'
+            ? Object.keys(message.index.tokens).length
+            : 0;
+        broadcastToBattlePorts({
+          type: 'BATTLE_PAGE_INDEXED',
+          tabId,
+          url: String(message.index.url || ''),
+          paragraphCount,
+          tokenCount,
+          scannedAt: Date.now(),
+        });
+      }
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (message.type === 'BATTLE_CAPTURE_WORD') {
+    (async () => {
+      try {
+        const result = await handleBattleCaptureWord(message.payload || {}, sender);
+        sendResponse(result);
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'Battle capture failed' });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'BATTLE_SAVE_LOOT_WORD') {
+    (async () => {
+      try {
+        const result = await handleBattleSaveLootWord(message.payload || {});
+        sendResponse(result);
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'Save word failed' });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'BATTLE_EXPAND_PHRASE') {
+    (async () => {
+      try {
+        const result = await handleBattleExpandPhrase(message.payload || {});
+        sendResponse(result);
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'Expand phrase failed' });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'BATTLE_GENERATE_AI_PASSAGE') {
+    (async () => {
+      try {
+        const result = await handleBattleGenerateAiPassage(
+          message.payload || {},
+          message.tabId ?? null
+        );
+        sendResponse(result);
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'AI passage failed' });
+      }
+    })();
+    return true;
+  }
+
+  if (
+    message.type === 'BATTLE_YT_STATE' ||
+    message.type === 'BATTLE_YT_TRANSCRIPT' ||
+    message.type === 'BATTLE_YT_TRANSCRIPT_CHUNK' ||
+    message.type === 'BATTLE_YT_LIVE_PREVIEW' ||
+    message.type === 'BATTLE_YT_TIME'
+  ) {
+    broadcastToBattlePorts({
+      ...message,
+      tabId: sender?.tab?.id ?? message.tabId ?? null,
+    });
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.type === 'REVIEW_WORD') {
+    const task = (async () => {
       try {
         const result = await handleReviewWord(message.payload || {});
         sendResponse(result);
@@ -2095,6 +3179,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         });
       }
     })();
+    inflightReviews.add(task);
+    task.finally(() => inflightReviews.delete(task));
     return true;
   }
 
@@ -2130,10 +3216,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === 'REFRESH_DUE_WORDS') {
     (async () => {
+      // Wait for any in-flight REVIEW_WORD calls and flush offline queues BEFORE pulling fresh due words
+      if (inflightReviews.size > 0) {
+        await Promise.allSettled(Array.from(inflightReviews));
+      }
+      await flushPendingWordSaves();
+      await flushPendingReviewUpdates();
       if (message.force) {
         await pullAndApplyCloudProfile();
-        await flushPendingWordSaves();
-        await flushPendingReviewUpdates();
       }
       const result = await fetchAndSyncDueWords({
         force: Boolean(message.force),

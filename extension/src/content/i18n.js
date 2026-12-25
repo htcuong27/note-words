@@ -34,6 +34,9 @@ export const CONTENT_COPY = {
     recallEasy: 'Dễ',
     recallRated: (w, interval) => `Đã ôn "${w}" (${interval})`,
     recallQueued: (w) => `Đã lưu đánh giá "${w}" (ngoại tuyến)`,
+    battleQuickSaveTitle: (w) => `Bắt nhanh "${w}" vào Chiến đấu (Alt+Click để bắt ngay)`,
+    battleQuickSaveAria: (w) => `Bắt từ ${w} vào Side Panel`,
+    battlePausedHint: 'Chế độ Chiến đấu đang tạm dừng',
   },
   en: {
     saveBtn: '+ Save word',
@@ -70,6 +73,9 @@ export const CONTENT_COPY = {
     recallEasy: 'Easy',
     recallRated: (w, interval) => `Reviewed "${w}" (${interval})`,
     recallQueued: (w) => `Queued review for "${w}" offline`,
+    battleQuickSaveTitle: (w) => `Quick-capture "${w}" to Battle Mode (Alt+Click instant)`,
+    battleQuickSaveAria: (w) => `Capture ${w} into Side Panel`,
+    battlePausedHint: 'Battle Mode is paused',
   },
 };
 

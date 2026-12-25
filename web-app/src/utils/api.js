@@ -5,7 +5,7 @@
  * payload to avoid CORS preflight (OPTIONS) which GAS Web Apps do not handle.
  */
 
-import { getTodayDateString, isWordDue } from './sm2';
+import { getSm2Mode, getTodayDateString, isWordDue } from './sm2';
 import {
   clearAuthSession,
   getAuthSession,
@@ -16,11 +16,13 @@ import {
   getD1Stats,
   isD1SyncActive,
   migrateGasWordsToD1,
+  patchD1CachedWord,
   pullD1Words,
   pushD1Add,
   pushD1Delete,
   pushD1Edit,
   pushD1Review,
+  pushD1ReviewsBatch,
 } from './d1Sync';
 
 export const STORAGE_KEYS = {
@@ -144,6 +146,17 @@ function mutateWordsCache(cacheKey, updater) {
 }
 
 export function getWordsCacheMeta({ lang = getCurrentLang(), url } = {}) {
+  if (!url && isD1SyncActive()) {
+    const cursor = getD1Cursor(lang);
+    if (!cursor || (cursor.since <= 0 && cursor.words.length === 0)) {
+      return null;
+    }
+    return {
+      updatedAt: cursor.since || Date.now(),
+      isFresh: true,
+      count: cursor.words.length,
+    };
+  }
   const baseUrl = url !== undefined ? String(url).trim() : getApiUrl();
   if (!baseUrl) return null;
   const entry = readWordsCache(buildCacheKey(baseUrl, lang));
@@ -156,8 +169,12 @@ export function getWordsCacheMeta({ lang = getCurrentLang(), url } = {}) {
 }
 
 export function patchCachedWord({ id, patch, lang = getCurrentLang(), url } = {}) {
+  if (!id || !patch) return;
+  if (isD1SyncActive()) {
+    patchD1CachedWord({ id, patch, lang });
+  }
   const baseUrl = url !== undefined ? String(url).trim() : getApiUrl();
-  if (!baseUrl || !id || !patch) return;
+  if (!baseUrl) return;
   const cacheKey = buildCacheKey(baseUrl, lang);
   mutateWordsCache(cacheKey, (words) =>
     words.map((item) => (item.id === id ? { ...item, ...patch } : item))
@@ -466,6 +483,7 @@ export async function getWords({
           action: 'GET_WORDS',
           lang,
           dueOnly: false,
+          clientToday: getTodayDateString(),
         },
         baseUrl
       )
@@ -574,7 +592,7 @@ export async function addWord({
 }
 
 /**
- * Sync SM-2 review result to Google Sheets.
+ * Sync SM-2 review result to D1 (when active) or Google Sheets.
  * Serializes updates per card ID in FIFO order so rapid repeated ratings
  * (e.g. Again -> requeued -> Good) never land out-of-order or overwrite newer local state.
  */
@@ -589,8 +607,9 @@ export function updateReview({
   lang = getCurrentLang(),
   url,
   keepalive = false,
+  forceGas = false,
 }) {
-  if (!url && isD1SyncActive()) {
+  if (!forceGas && isD1SyncActive()) {
     return pushD1Review({
       lang,
       keepalive,
@@ -625,6 +644,8 @@ export function updateReview({
         nextReviewDate,
         lastReviewedAt,
         quality,
+        sm2Mode: getSm2Mode(),
+        clientToday: getTodayDateString(),
       },
       baseUrl,
       undefined,
@@ -651,6 +672,169 @@ export function updateReview({
     .catch(() => {});
 
   return nextChain;
+}
+
+/**
+ * Sync multiple SM-2 review results in a single batch (D1 `/api/sync` or GAS `BATCH_SYNC`),
+ * gracefully falling back to sequential `updateReview()` if GAS does not support `BATCH_SYNC`.
+ */
+export async function updateReviewsBatch({
+  reviews = [],
+  lang = getCurrentLang(),
+  url,
+  forceGas = false,
+} = {}) {
+  const list = Array.isArray(reviews) ? reviews.filter((r) => r && r.id) : [];
+  if (list.length === 0) {
+    return { syncedIds: [], failedItems: [] };
+  }
+
+  if (!forceGas && isD1SyncActive()) {
+    try {
+      const res = await pushD1ReviewsBatch({ reviews: list, lang });
+      const failedById = new Map();
+      for (const f of res.failedOps || []) {
+        const err = new Error(f.error || 'D1 review failed.');
+        err.code = f.code || 'D1_OP_ERROR';
+        if (f.id) failedById.set(f.id, err);
+      }
+      const syncedIds = [];
+      const failedItems = [];
+      for (const item of list) {
+        if (failedById.has(item.id)) {
+          failedItems.push({ item, error: failedById.get(item.id) });
+        } else {
+          syncedIds.push(item.id);
+        }
+      }
+      return { syncedIds, failedItems };
+    } catch (err) {
+      return {
+        syncedIds: [],
+        failedItems: list.map((item) => ({ item, error: err })),
+      };
+    }
+  }
+
+  const baseUrl = requireApiUrl(url);
+  const cacheKey = buildCacheKey(baseUrl, lang);
+  const today = getTodayDateString();
+  const sm2Mode = getSm2Mode();
+
+  try {
+    const ops = list.map((item, idx) => ({
+      clientOpId: `revb-${Date.now()}-${idx}-${item.id}`,
+      type: 'REVIEW',
+      payload: {
+        id: item.id,
+        repetition: item.repetition,
+        interval: item.interval,
+        easeFactor: item.easeFactor,
+        nextReviewDate: item.nextReviewDate,
+        lastReviewedAt: item.lastReviewedAt,
+        quality: item.quality,
+        sm2Mode,
+        clientToday: today,
+      },
+    }));
+
+    const json = await postGas(
+      {
+        action: 'BATCH_SYNC',
+        lang,
+        clientToday: today,
+        sm2Mode,
+        ops,
+      },
+      baseUrl
+    );
+
+    const results = Array.isArray(json?.data?.results)
+      ? json.data.results
+      : Array.isArray(json?.results)
+        ? json.results
+        : [];
+    const byOpId = new Map(ops.map((op, idx) => [op.clientOpId, list[idx]]));
+    const updatedMap = new Map();
+    const syncedIds = [];
+    const failedItems = [];
+    const handledIds = new Set();
+
+    for (const r of results) {
+      const orig = byOpId.get(r?.clientOpId);
+      if (!orig) continue;
+      handledIds.add(orig.id);
+      if (r.ok) {
+        syncedIds.push(orig.id);
+        if (r.word && r.word.id) {
+          updatedMap.set(r.word.id, r.word);
+        }
+      } else {
+        const err = new Error(r.error || 'Batch review failed.');
+        if (r.code) err.code = r.code;
+        failedItems.push({ item: orig, error: err });
+      }
+    }
+
+    for (const item of list) {
+      if (!handledIds.has(item.id)) {
+        const err = new Error('Missing batch result for word.');
+        failedItems.push({ item, error: err });
+      }
+    }
+
+    if (updatedMap.size > 0) {
+      mutateWordsCache(cacheKey, (words) =>
+        words.map((w) => (updatedMap.has(w.id) ? { ...w, ...updatedMap.get(w.id) } : w))
+      );
+    }
+
+    return { syncedIds, failedItems };
+  } catch (err) {
+    if (err?.code === 'UNAUTHORIZED') {
+      return {
+        syncedIds: [],
+        failedItems: list.map((item) => ({ item, error: err })),
+      };
+    }
+
+    const msg = String(err?.message || '');
+    const isUnsupported =
+      err?.code === 'INVALID_ACTION' ||
+      /unsupported.*action|unknown.*action|invalid.*action|BATCH_SYNC/i.test(msg);
+
+    if (!isUnsupported) {
+      return {
+        syncedIds: [],
+        failedItems: list.map((item) => ({ item, error: err })),
+      };
+    }
+
+    // Legacy GAS deployment without BATCH_SYNC: fall back sequentially to avoid ScriptLock contention
+    const syncedIds = [];
+    const failedItems = [];
+    for (const item of list) {
+      try {
+        await updateReview({
+          ...item,
+          lang,
+          url: baseUrl,
+          forceGas: true,
+        });
+        syncedIds.push(item.id);
+      } catch (seqErr) {
+        failedItems.push({ item, error: seqErr });
+        if (seqErr?.code === 'UNAUTHORIZED') {
+          const restIdx = list.indexOf(item) + 1;
+          for (let j = restIdx; j < list.length; j += 1) {
+            failedItems.push({ item: list[j], error: seqErr });
+          }
+          break;
+        }
+      }
+    }
+    return { syncedIds, failedItems };
+  }
 }
 
 const inflightOutboxFlushes = new Map();
@@ -690,10 +874,15 @@ export function isRetryableSyncError(err) {
   return err.name === 'TypeError';
 }
 
+function resolveOutboxScope(url) {
+  if (isD1SyncActive()) return 'd1';
+  return url !== undefined ? String(url).trim() : getApiUrl();
+}
+
 export function getPendingReviewOutbox({ lang = getCurrentLang(), url } = {}) {
-  const baseUrl = url !== undefined ? String(url).trim() : getApiUrl();
-  if (!baseUrl) return [];
-  const cacheKey = buildCacheKey(baseUrl, lang);
+  const scope = resolveOutboxScope(url);
+  if (!scope) return [];
+  const cacheKey = buildCacheKey(scope, lang);
   return readRawReviewOutbox().filter((item) => item && item.cacheKey === cacheKey);
 }
 
@@ -709,13 +898,13 @@ export function enqueueReviewOutbox({
   lang = getCurrentLang(),
   url,
 }) {
-  const baseUrl = url !== undefined ? String(url).trim() : getApiUrl();
-  if (!baseUrl || !id) return [];
-  const cacheKey = buildCacheKey(baseUrl, lang);
+  const scope = resolveOutboxScope(url);
+  if (!scope || !id) return [];
+  const cacheKey = buildCacheKey(scope, lang);
   const existing = readRawReviewOutbox();
   const nextItem = {
     cacheKey,
-    url: baseUrl,
+    url: scope === 'd1' ? '' : scope,
     lang,
     id,
     word,
@@ -736,9 +925,9 @@ export function enqueueReviewOutbox({
 }
 
 export function removeReviewOutboxItem({ id, lang = getCurrentLang(), url } = {}) {
-  const baseUrl = url !== undefined ? String(url).trim() : getApiUrl();
-  if (!baseUrl || !id) return [];
-  const cacheKey = buildCacheKey(baseUrl, lang);
+  const scope = resolveOutboxScope(url);
+  if (!scope || !id) return [];
+  const cacheKey = buildCacheKey(scope, lang);
   const existing = readRawReviewOutbox();
   const next = existing.filter(
     (entry) => !(entry && entry.cacheKey === cacheKey && entry.id === id)
@@ -758,17 +947,17 @@ export async function flushReviewOutbox({
   url,
   onItemSynced,
 } = {}) {
-  const baseUrl = url !== undefined ? String(url).trim() : getApiUrl();
-  if (!baseUrl) {
+  const scope = resolveOutboxScope(url);
+  if (!scope) {
     return { synced: 0, remaining: 0, lastError: null };
   }
-  const cacheKey = buildCacheKey(baseUrl, lang);
+  const cacheKey = buildCacheKey(scope, lang);
   if (inflightOutboxFlushes.has(cacheKey)) {
     return inflightOutboxFlushes.get(cacheKey);
   }
 
   const promise = (async () => {
-    const queue = getPendingReviewOutbox({ lang, url: baseUrl });
+    const queue = getPendingReviewOutbox({ lang, url: scope === 'd1' ? undefined : scope });
     if (queue.length === 0) {
       return { synced: 0, remaining: 0, lastError: null };
     }
@@ -778,6 +967,38 @@ export async function flushReviewOutbox({
 
     let synced = 0;
     let lastError = null;
+
+    if (scope === 'd1' && queue.length > 1) {
+      try {
+        const res = await pushD1ReviewsBatch({ reviews: queue, lang });
+        const failedById = new Map();
+        for (const f of res.failedOps || []) {
+          const err = new Error(f.error || 'D1 review failed.');
+          err.code = f.code || 'D1_OP_ERROR';
+          if (f.id) failedById.set(f.id, err);
+        }
+        for (const item of queue) {
+          const err = failedById.get(item.id);
+          if (!err) {
+            removeReviewOutboxItem({ id: item.id, lang: item.lang });
+            synced += 1;
+            onItemSynced?.(item);
+          } else {
+            lastError = err;
+            if (!isRetryableSyncError(err) && err.code !== 'UNAUTHORIZED') {
+              removeReviewOutboxItem({ id: item.id, lang: item.lang });
+            }
+          }
+        }
+      } catch (err) {
+        lastError = err;
+      }
+      return {
+        synced,
+        remaining: getPendingReviewOutbox({ lang }).length,
+        lastError,
+      };
+    }
 
     for (const item of queue) {
       let attempt = 0;
@@ -796,9 +1017,13 @@ export async function flushReviewOutbox({
             lastReviewedAt: item.lastReviewedAt,
             quality: item.quality,
             lang: item.lang,
-            url: item.url || baseUrl,
+            url: scope === 'd1' ? undefined : item.url || scope,
           });
-          removeReviewOutboxItem({ id: item.id, lang: item.lang, url: item.url || baseUrl });
+          removeReviewOutboxItem({
+            id: item.id,
+            lang: item.lang,
+            url: scope === 'd1' ? undefined : item.url || scope,
+          });
           synced += 1;
           succeeded = true;
           onItemSynced?.(item);
@@ -808,7 +1033,10 @@ export async function flushReviewOutbox({
             // Keep pending items intact until user re-authenticates
             return {
               synced,
-              remaining: getPendingReviewOutbox({ lang, url: baseUrl }).length,
+              remaining: getPendingReviewOutbox({
+                lang,
+                url: scope === 'd1' ? undefined : scope,
+              }).length,
               lastError,
             };
           }
@@ -821,7 +1049,7 @@ export async function flushReviewOutbox({
             removeReviewOutboxItem({
               id: item.id,
               lang: item.lang,
-              url: item.url || baseUrl,
+              url: scope === 'd1' ? undefined : item.url || scope,
             });
             break;
           }
@@ -832,7 +1060,10 @@ export async function flushReviewOutbox({
 
     return {
       synced,
-      remaining: getPendingReviewOutbox({ lang, url: baseUrl }).length,
+      remaining: getPendingReviewOutbox({
+        lang,
+        url: scope === 'd1' ? undefined : scope,
+      }).length,
       lastError,
     };
   })().finally(() => {

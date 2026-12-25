@@ -137,7 +137,12 @@ export const POPUP_I18N = {
     miniDrillRatePrompt: 'Chọn mức độ nhớ để lưu SM-2:',
     miniDrillDoneTitle: 'Hoàn thành vòng ôn nhanh!',
     miniDrillDoneScore: (ok, total) => `Bạn trả lời đúng ${ok}/${total} từ.`,
+    miniDrillAutoSavedHint: 'Các từ vừa ôn đã được tự động lưu & đồng bộ.',
+    miniDrillContinueBtn: (n) => `Ôn tiếp ${n} từ`,
     miniDrillClose: 'Đóng',
+    battleModeTitle: 'Chế độ Chiến đấu',
+    battleModeBtn: 'Chiến đấu',
+    battleModeTooltip: 'Mở Chế độ Chiến đấu (Side Panel · Alt+B)',
   },
   en: {
     subtitle: 'Personal Vocabulary Studio',
@@ -277,7 +282,12 @@ export const POPUP_I18N = {
     miniDrillRatePrompt: 'Pick a recall rating to save SM-2:',
     miniDrillDoneTitle: 'Quick drill complete!',
     miniDrillDoneScore: (ok, total) => `You got ${ok}/${total} right.`,
+    miniDrillAutoSavedHint: 'Reviewed words were automatically saved & synced.',
+    miniDrillContinueBtn: (n) => `Next ${n} Words`,
     miniDrillClose: 'Done',
+    battleModeTitle: 'Battle Mode',
+    battleModeBtn: 'Battle',
+    battleModeTooltip: 'Open Battle Mode (Side Panel · Alt+B)',
   },
 };
 

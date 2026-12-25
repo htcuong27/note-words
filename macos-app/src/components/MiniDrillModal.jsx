@@ -29,6 +29,21 @@ const DRILL_SIZE = 5;
 const INITIAL_SECONDS = 45;
 const BONUS_SECONDS = 8;
 
+function getRemainingPool(dueWords, allWords, excludeIds) {
+  const base =
+    dueWords && dueWords.length > 0 ? dueWords : allWords || [];
+  return base.filter((w) => w && !excludeIds.has(w.id));
+}
+
+function shuffleSlice(pool, size = DRILL_SIZE) {
+  const copy = [...pool];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy.slice(0, size);
+}
+
 function pickDrillWords(dueWords, allWords) {
   const pool = dueWords && dueWords.length > 0 ? [...dueWords] : [...(allWords || [])];
   if (pool.length < DRILL_SIZE && allWords && allWords.length > pool.length) {
@@ -36,12 +51,7 @@ function pickDrillWords(dueWords, allWords) {
     const extras = allWords.filter((w) => !usedIds.has(w.id));
     pool.push(...extras);
   }
-  const copy = [...pool];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy.slice(0, DRILL_SIZE);
+  return shuffleSlice(pool, DRILL_SIZE);
 }
 
 function speakWithSafeWait(word, lang, isCancelled) {
@@ -98,6 +108,8 @@ export default function MiniDrillModal({
   const [results, setResults] = useState({}); // { [wordIdx]: { solved, hintsUsed, skipped } }
   const [ratingsByIdx, setRatingsByIdx] = useState({});
   const [saving, setSaving] = useState(false);
+  const [savingAction, setSavingAction] = useState(null); // 'next' | 'close' | null
+  const [sessionReviewedIds, setSessionReviewedIds] = useState(() => new Set());
 
   const slotRefs = useRef({});
   const bonusTimerRef = useRef(null);
@@ -359,31 +371,53 @@ export default function MiniDrillModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose, phase, handleHint, speakCurrent]);
 
-  const handleRestart = () => {
-    setDrillWords(pickDrillWords(dueWords, allWords));
-    setCurrentIdx(0);
-    setPhase('playing');
-    setTimeLeft(INITIAL_SECONDS);
-    setBonusEarned(0);
-    setBonusFlash(null);
-    setTimedOut(false);
-    setResults({});
-    setRatingsByIdx({});
-    setWordStatus('typing');
-  };
+  const remainingPool = useMemo(() => {
+    const excludeAll = new Set(sessionReviewedIds);
+    for (const w of drillWords) {
+      if (w?.id) excludeAll.add(w.id);
+    }
+    return getRemainingPool(dueWords, allWords, excludeAll);
+  }, [dueWords, allWords, drillWords, sessionReviewedIds]);
+  const nextBatchSize = Math.min(DRILL_SIZE, remainingPool.length);
 
-  const handleSave = async () => {
+  const [saveError, setSaveError] = useState('');
+
+  const handleSave = async ({ continueNext = false } = {}) => {
+    if (saving) return;
     setSaving(true);
+    setSavingAction(continueNext ? 'next' : 'close');
+    setSaveError('');
     try {
-      for (let i = 0; i < drillWords.length; i += 1) {
-        const w = drillWords[i];
-        const q = ratingsByIdx[i] || 3;
-        await api.reviewWord(w.id, q, lang).catch(() => {});
-      }
+      const items = drillWords.map((w, idx) => ({
+        id: w.id,
+        quality: ratingsByIdx[idx] || 3,
+      }));
+      await api.reviewWordsBatch(items, lang);
       onSaved?.();
-      onClose?.();
+      if (continueNext && remainingPool.length > 0) {
+        const nextReviewed = new Set(sessionReviewedIds);
+        for (const w of drillWords) {
+          if (w?.id) nextReviewed.add(w.id);
+        }
+        setSessionReviewedIds(nextReviewed);
+        setDrillWords(shuffleSlice(remainingPool, DRILL_SIZE));
+        setCurrentIdx(0);
+        setPhase('playing');
+        setTimeLeft(INITIAL_SECONDS);
+        setBonusEarned(0);
+        setBonusFlash(null);
+        setTimedOut(false);
+        setResults({});
+        setRatingsByIdx({});
+        setWordStatus('typing');
+      } else {
+        onClose?.();
+      }
+    } catch (err) {
+      setSaveError(String(err || 'Failed to save review results.'));
     } finally {
       setSaving(false);
+      setSavingAction(null);
     }
   };
 
@@ -701,14 +735,17 @@ export default function MiniDrillModal({
                     {` · ${t.quickDrillTimeLeft(timeLeft)}`}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleRestart}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t.quickDrillPlayAgain}</span>
-                </button>
+                {remainingPool.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSave({ continueNext: true })}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-60"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t.quickDrillPlayAgain}</span>
+                  </button>
+                )}
               </div>
 
               <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
@@ -781,23 +818,65 @@ export default function MiniDrillModal({
                 })}
               </div>
 
-              <div className="flex items-center justify-end gap-2 border-t border-stone-200 pt-4">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="cursor-pointer rounded-xl border border-stone-200 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
-                >
-                  {t.quickDrillClose}
-                </button>
+              {saveError && (
+                <p role="alert" className="text-right text-xs font-medium text-rose-700">
+                  {saveError}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-stone-200 pt-4">
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={handleSave}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-800 disabled:opacity-60"
+                  onClick={onClose}
+                  className="cursor-pointer rounded-xl border border-stone-200 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-60"
                 >
-                  {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                  <span>{saving ? t.quickDrillSaving : t.quickDrillSaveBtn}</span>
+                  {t.quickDrillClose}
                 </button>
+                {remainingPool.length > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleSave({ continueNext: false })}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-60"
+                    >
+                      {saving && savingAction === 'close' && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      )}
+                      <span>
+                        {saving && savingAction === 'close'
+                          ? t.quickDrillSaving
+                          : t.quickDrillSaveCloseBtn}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleSave({ continueNext: true })}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-800 disabled:opacity-60"
+                    >
+                      {saving && savingAction === 'next' && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      )}
+                      <span>
+                        {saving && savingAction === 'next'
+                          ? t.quickDrillSaving
+                          : t.quickDrillSaveNextBtn(nextBatchSize)}
+                      </span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSave({ continueNext: false })}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-800 disabled:opacity-60"
+                  >
+                    {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                    <span>{saving ? t.quickDrillSaving : t.quickDrillSaveBtn}</span>
+                  </button>
+                )}
               </div>
             </div>
           )}

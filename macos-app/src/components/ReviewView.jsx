@@ -602,13 +602,24 @@ export default function ReviewView({
           words={passageWords}
           lang={lang}
           uiLang={uiLang}
+          remainingCount={
+            sourceList.filter((w) => !passageWords.some((pw) => pw.id === w.id)).length
+          }
           onBack={() => setStudyMode('flashcard')}
           onPickAnotherSet={() => {
             const shuffled = [...sourceList].sort(() => Math.random() - 0.5);
             setPassageWords(shuffled.slice(0, 5));
           }}
-          onSaved={() => {
+          onSaved={(action, savedIds) => {
             onReviewed?.();
+            if (action === 'continue') {
+              const savedSet = new Set(savedIds || []);
+              const nextPool = sourceList.filter((w) => !savedSet.has(w.id));
+              if (nextPool.length > 0) {
+                setPassageWords(nextPool.slice(0, 5));
+                return;
+              }
+            }
             setStudyMode('flashcard');
           }}
         />

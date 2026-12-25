@@ -49,7 +49,7 @@ export default function Navbar({
   const currentThemeLabel = themeT[theme] || theme;
 
   return (
-    <header className="sticky top-0 z-30 border-b border-stone-200/90 bg-[#FAF8F4]/92 backdrop-blur-md dark:bg-[#141210]/92">
+    <header className="relative z-30 shrink-0 overscroll-none border-b border-stone-200/90 bg-[#FAF8F4]/92 backdrop-blur-md dark:bg-[#141210]/92">
       <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3 py-2 sm:flex-wrap sm:gap-3 sm:px-6 sm:py-3">
         <button
           type="button"

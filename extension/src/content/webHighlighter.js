@@ -109,14 +109,58 @@ function isLeechWord(item) {
   return false;
 }
 
-function isDueWord(item) {
-  if (!item || !item.nextReviewDate) return true;
-  const now = new Date();
+export function getLocalTodayString(now = new Date()) {
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
-  const today = `${y}-${m}-${d}`;
-  return String(item.nextReviewDate).slice(0, 10) <= today;
+  return `${y}-${m}-${d}`;
+}
+
+export function toLocalDateString(rawDateStr) {
+  const s = String(rawDateStr || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{4}-\d{2}-\d{2}[T\s]/.test(s)) {
+    const parsed = new Date(s);
+    if (!Number.isNaN(parsed.getTime())) {
+      return getLocalTodayString(parsed);
+    }
+    return s.slice(0, 10);
+  }
+  return '';
+}
+
+export function isReviewedToday(item, todayStr = getLocalTodayString()) {
+  if (!item || !item.lastReviewedAt) return false;
+  return toLocalDateString(item.lastReviewedAt) === todayStr;
+}
+
+export function isAlreadyRemembered(item, todayStr = getLocalTodayString()) {
+  if (!item || !item.nextReviewDate) return false;
+  const nextDate = toLocalDateString(item.nextReviewDate);
+  if (!nextDate) return false;
+  return nextDate > todayStr;
+}
+
+export function shouldSkipHighlightWord(
+  item,
+  { todayStr = getLocalTodayString(), dismissedIds, dismissedWords } = {}
+) {
+  if (!item) return true;
+  const id = item.id != null && item.id !== '' ? String(item.id).trim() : '';
+  const wordKey = String(item.word || '').trim().toLowerCase();
+  if (id && dismissedIds?.has(id)) return true;
+  if (wordKey && dismissedWords?.has(wordKey)) return true;
+  if (isReviewedToday(item, todayStr)) return true;
+  if (isAlreadyRemembered(item, todayStr)) return true;
+  return false;
+}
+
+function isDueWord(item, todayStr = getLocalTodayString()) {
+  if (!item || !item.nextReviewDate) return true;
+  const nextDate = toLocalDateString(item.nextReviewDate);
+  if (!nextDate) return true;
+  return nextDate <= todayStr;
 }
 
 function ensureHighlightStyles() {
@@ -231,127 +275,275 @@ function shouldDoubleFinalConsonant(word) {
   return true;
 }
 
+const IRREGULAR_VERBS = {
+  take: ['took', 'taken'],
+  give: ['gave', 'given'],
+  make: ['made'],
+  come: ['came'],
+  keep: ['kept'],
+  bear: ['bore', 'borne'],
+  bring: ['brought'],
+  get: ['got', 'gotten'],
+  fall: ['fell', 'fallen'],
+  run: ['ran'],
+  hold: ['held'],
+  stand: ['stood'],
+  break: ['broke', 'broken'],
+  draw: ['drew', 'drawn'],
+  find: ['found'],
+  go: ['went', 'gone'],
+  grow: ['grew', 'grown'],
+  lay: ['laid'],
+  lead: ['led'],
+  leave: ['left'],
+  pay: ['paid'],
+  see: ['saw', 'seen'],
+  send: ['sent'],
+  show: ['showed', 'shown'],
+  speak: ['spoke', 'spoken'],
+  spend: ['spent'],
+  strike: ['struck'],
+  throw: ['threw', 'thrown'],
+  wear: ['wore', 'worn'],
+  win: ['won'],
+  write: ['wrote', 'written'],
+  put: ['putting'],
+  set: ['setting'],
+  cut: ['cutting'],
+  shut: ['shutting'],
+};
+
 /**
  * Generates common English inflectional surface forms for a single base word
- * (plurals, 3rd-person singular, -ed, -ing) so reading highlights catch
- * natural inflections without requiring a heavy NLP stemmer.
+ * (plurals, 3rd-person singular, -ed, -ing, irregulars) and for multi-word
+ * phrases (expanding the leading verb so "take a toll on" matches "took a toll on").
  */
-function expandWordForms(baseLower) {
-  const forms = new Set([baseLower]);
-  if (!baseLower || baseLower.length < MIN_WORD_LENGTH) return forms;
-  // Multi-word phrases and hyphenated/apostrophe words stay exact to avoid noise
-  if (/[\s'-]/.test(baseLower)) return forms;
+export function expandWordForms(baseLower) {
+  const normalized = String(baseLower || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const forms = new Set(normalized ? [normalized] : []);
+  if (!normalized || normalized.length < MIN_WORD_LENGTH) return forms;
 
-  const len = baseLower.length;
-  const last = baseLower[len - 1];
-  const prev = baseLower[len - 2] || '';
+  // Multi-word phrase: expand leading verb token + keep rest intact
+  if (normalized.includes(' ')) {
+    const parts = normalized.split(' ').filter(Boolean);
+    if (parts.length >= 2 && /^[a-z]+$/.test(parts[0])) {
+      const rest = parts.slice(1).join(' ');
+      const leadForms = expandWordForms(parts[0]);
+      for (const lead of leadForms) {
+        forms.add(`${lead} ${rest}`);
+      }
+    }
+    return forms;
+  }
+
+  // Hyphenated/apostrophe words stay exact to avoid noise
+  if (/['-]/.test(normalized)) return forms;
+
+  const irreg = IRREGULAR_VERBS[normalized];
+  if (irreg) {
+    for (let i = 0; i < irreg.length; i += 1) {
+      forms.add(irreg[i]);
+    }
+  }
+
+  const len = normalized.length;
+  const last = normalized[len - 1];
+  const prev = normalized[len - 2] || '';
 
   // Plural / 3rd-person singular
   if (
     last === 's' ||
     last === 'x' ||
     last === 'z' ||
-    baseLower.endsWith('ch') ||
-    baseLower.endsWith('sh')
+    normalized.endsWith('ch') ||
+    normalized.endsWith('sh')
   ) {
-    forms.add(`${baseLower}es`);
+    forms.add(`${normalized}es`);
   } else if (last === 'y' && !isVowel(prev)) {
-    forms.add(`${baseLower.slice(0, -1)}ies`);
+    forms.add(`${normalized.slice(0, -1)}ies`);
   } else if (last === 'o' && !isVowel(prev)) {
-    forms.add(`${baseLower}s`);
-    forms.add(`${baseLower}es`);
+    forms.add(`${normalized}s`);
+    forms.add(`${normalized}es`);
   } else {
-    forms.add(`${baseLower}s`);
+    forms.add(`${normalized}s`);
   }
 
   // Past tense / past participle (-ed)
   if (last === 'e') {
-    forms.add(`${baseLower}d`);
+    forms.add(`${normalized}d`);
   } else if (last === 'y' && !isVowel(prev)) {
-    forms.add(`${baseLower.slice(0, -1)}ied`);
-  } else if (shouldDoubleFinalConsonant(baseLower)) {
-    forms.add(`${baseLower}${last}ed`);
+    forms.add(`${normalized.slice(0, -1)}ied`);
+  } else if (shouldDoubleFinalConsonant(normalized)) {
+    forms.add(`${normalized}${last}ed`);
   } else {
-    forms.add(`${baseLower}ed`);
+    forms.add(`${normalized}ed`);
   }
 
   // Present participle / gerund (-ing)
-  if (last === 'e' && !baseLower.endsWith('ee') && !baseLower.endsWith('ie') && len >= 4) {
-    forms.add(`${baseLower.slice(0, -1)}ing`);
-  } else if (baseLower.endsWith('ie') && len >= 4) {
-    forms.add(`${baseLower.slice(0, -2)}ying`);
-  } else if (shouldDoubleFinalConsonant(baseLower)) {
-    forms.add(`${baseLower}${last}ing`);
+  if (last === 'e' && !normalized.endsWith('ee') && !normalized.endsWith('ie') && len >= 4) {
+    forms.add(`${normalized.slice(0, -1)}ing`);
+  } else if (normalized.endsWith('ie') && len >= 4) {
+    forms.add(`${normalized.slice(0, -2)}ying`);
+  } else if (shouldDoubleFinalConsonant(normalized)) {
+    forms.add(`${normalized}${last}ing`);
   } else {
-    forms.add(`${baseLower}ing`);
+    forms.add(`${normalized}ing`);
   }
 
   return forms;
 }
 
-function buildWordIndex(words, scope, dismissedIds, dismissedWords) {
-  const exactMap = new Map();
-  if (!Array.isArray(words)) return { map: exactMap, regex: null };
+function buildRegexFromForms(formKeys, allowFlexSpaces = false) {
+  if (!formKeys || formKeys.length === 0) return null;
+  const sorted = [...formKeys].sort((a, b) => {
+    if (allowFlexSpaces) {
+      const aWords = a.split(' ').length;
+      const bWords = b.split(' ').length;
+      if (aWords !== bWords) return bWords - aWords;
+    }
+    return b.length - a.length;
+  });
+  const parts = sorted.map((k) => {
+    const esc = escapeRegExp(k);
+    return allowFlexSpaces ? esc.replace(/ +/g, '\\s+') : esc;
+  });
+  try {
+    return new RegExp(`\\b(${parts.join('|')})\\b`, 'gi');
+  } catch {
+    return null;
+  }
+}
 
+export function buildWordIndex(
+  words,
+  scope = 'due_only',
+  dismissedIds = null,
+  dismissedWords = null,
+  todayStr = getLocalTodayString()
+) {
+  const phraseMap = new Map();
+  const singleMap = new Map();
+  if (!Array.isArray(words)) {
+    return { phraseMap, phraseRegex: null, singleMap, singleRegex: null };
+  }
+
+  const seenExact = new Set();
   const candidates = [];
+
   for (const item of words) {
-    const raw = String(item?.word || '').trim();
+    const raw = String(item?.word || '').trim().replace(/\s+/g, ' ');
     if (!raw || raw.length < MIN_WORD_LENGTH) continue;
     if (!/^[a-zA-Z][a-zA-Z\s'-]*$/.test(raw)) continue;
 
-    const itemId = item?.id != null && item.id !== '' ? String(item.id) : '';
-    const key = raw.toLowerCase();
-    if (
-      (itemId && dismissedIds?.has(itemId)) ||
-      dismissedWords?.has(key)
-    ) {
+    if (shouldSkipHighlightWord(item, { todayStr, dismissedIds, dismissedWords })) {
       continue;
     }
 
-    const due = isDueWord(item);
+    const key = raw.toLowerCase();
+    if (seenExact.has(key)) continue;
+
+    const due = isDueWord(item, todayStr);
     const leech = isLeechWord(item);
     if (scope === 'due_only' && !due && !leech) continue;
 
-    if (exactMap.has(key)) continue;
-
+    const isPhrase = key.includes(' ');
     const kind = leech ? 'leech' : due ? 'due' : 'saved';
     const priority = leech ? 0 : due ? 1 : 2;
-    const entry = { item, kind };
-    exactMap.set(key, entry);
-    candidates.push({ key, entry, priority });
+    seenExact.add(key);
+    candidates.push({ key, entry: { item, kind, isPhrase }, priority, isPhrase });
   }
 
   if (candidates.length === 0) {
-    return { map: exactMap, regex: null };
+    return { phraseMap, phraseRegex: null, singleMap, singleRegex: null };
   }
 
-  // Prioritize leech -> due -> saved and cap indexed base words for fast regex scans
-  candidates.sort((a, b) => a.priority - b.priority || b.key.length - a.key.length);
+  // Always prioritize multi-word phrases FIRST, then leech -> due -> saved, then longer length
+  candidates.sort((a, b) => {
+    if (a.isPhrase !== b.isPhrase) return a.isPhrase ? -1 : 1;
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    return b.key.length - a.key.length;
+  });
   const selected = candidates.slice(0, MAX_INDEXED_WORDS);
 
-  const map = new Map();
-  // Register exact base words first so they win over inflections of another word
-  for (const { key, entry } of selected) {
-    map.set(key, entry);
+  // Register exact forms first so they win over inflections
+  for (const { key, entry, isPhrase } of selected) {
+    if (isPhrase) phraseMap.set(key, entry);
+    else singleMap.set(key, entry);
   }
-  for (const { key, entry } of selected) {
+  for (const { key, entry, isPhrase } of selected) {
+    const targetMap = isPhrase ? phraseMap : singleMap;
     const forms = expandWordForms(key);
     for (const form of forms) {
-      if (!map.has(form)) {
-        map.set(form, entry);
+      if (!targetMap.has(form)) {
+        targetMap.set(form, entry);
       }
     }
   }
 
-  const keys = Array.from(map.keys()).sort((a, b) => b.length - a.length);
-  const pattern = `\\b(${keys.map(escapeRegExp).join('|')})\\b`;
-  let regex = null;
-  try {
-    regex = new RegExp(pattern, 'gi');
-  } catch {
-    return { map, regex: null };
+  return {
+    phraseMap,
+    phraseRegex: buildRegexFromForms(Array.from(phraseMap.keys()), true),
+    singleMap,
+    singleRegex: buildRegexFromForms(Array.from(singleMap.keys()), false),
+  };
+}
+
+/**
+ * Two-pass matcher:
+ * - Pass 1: Match multi-word phrases (longest/most-words first).
+ * - Pass 2: Match single words, skipping any span overlapping a matched phrase.
+ */
+export function findMatchesInText(text, index, limit = MAX_HIGHLIGHTS) {
+  if (!text || !index || limit <= 0) return [];
+  const results = [];
+  const occupiedSpans = [];
+
+  const overlapsOccupied = (start, end) => {
+    for (let i = 0; i < occupiedSpans.length; i += 1) {
+      const sp = occupiedSpans[i];
+      if (start < sp.end && end > sp.start) return true;
+    }
+    return false;
+  };
+
+  if (index.phraseRegex && index.phraseMap?.size > 0) {
+    index.phraseRegex.lastIndex = 0;
+    let m = index.phraseRegex.exec(text);
+    while (m && results.length < limit) {
+      const start = m.index;
+      const end = start + m[1].length;
+      if (!overlapsOccupied(start, end)) {
+        const key = m[1].toLowerCase().replace(/\s+/g, ' ');
+        const entry = index.phraseMap.get(key);
+        if (entry) {
+          occupiedSpans.push({ start, end });
+          results.push({ start, end, text: m[1], entry });
+        }
+      }
+      m = index.phraseRegex.exec(text);
+    }
   }
-  return { map, regex };
+
+  if (index.singleRegex && index.singleMap?.size > 0 && results.length < limit) {
+    index.singleRegex.lastIndex = 0;
+    let m = index.singleRegex.exec(text);
+    while (m && results.length < limit) {
+      const start = m.index;
+      const end = start + m[1].length;
+      if (!overlapsOccupied(start, end)) {
+        const key = m[1].toLowerCase();
+        const entry = index.singleMap.get(key);
+        if (entry) {
+          occupiedSpans.push({ start, end });
+          results.push({ start, end, text: m[1], entry });
+        }
+      }
+      m = index.singleRegex.exec(text);
+    }
+  }
+
+  results.sort((a, b) => a.start - b.start);
+  return results;
 }
 
 function pointInRangeRect(range, clientX, clientY) {
@@ -382,6 +574,7 @@ export function createWebHighlighter({
       updateWords: () => {},
       updateWord: () => {},
       removeWord: () => {},
+      syncDismissedToday: () => {},
       refresh: () => {},
       clear: () => {},
       destroy: () => {},
@@ -619,49 +812,55 @@ export function createWebHighlighter({
   }
 
   function findHitEntry(clientX, clientY) {
+    let best = null;
     for (let i = 0; i < rangeEntries.length; i += 1) {
       const hit = rangeEntries[i];
       const rect = pointInRangeRect(hit.range, clientX, clientY);
-      if (rect) {
-        return { entry: hit.entry, rect };
+      if (!rect) continue;
+      if (!best) {
+        best = { entry: hit.entry, rect };
+      } else {
+        const hitLen = String(hit.entry?.item?.word || '').length;
+        const bestLen = String(best.entry?.item?.word || '').length;
+        if (Boolean(hit.entry?.isPhrase) && !best.entry?.isPhrase) {
+          best = { entry: hit.entry, rect };
+        } else if (Boolean(hit.entry?.isPhrase) === Boolean(best.entry?.isPhrase) && hitLen > bestLen) {
+          best = { entry: hit.entry, rect };
+        }
       }
     }
-    return null;
+    return best;
   }
 
-  function applyCssHighlights(textNodes, wordMap, regex) {
+  function applyCssHighlights(textNodes, index) {
     const dueRanges = [];
     const leechRanges = [];
     const savedRanges = [];
     const hits = [];
 
     for (let i = 0; i < textNodes.length; i += 1) {
-      if (hits.length >= MAX_HIGHLIGHTS) break;
+      const remaining = MAX_HIGHLIGHTS - hits.length;
+      if (remaining <= 0) break;
       const node = textNodes[i];
       const text = node.nodeValue || '';
-      regex.lastIndex = 0;
-      let match = regex.exec(text);
-      while (match && hits.length < MAX_HIGHLIGHTS) {
-        const matchedKey = match[1].toLowerCase();
-        const entry = wordMap.get(matchedKey);
-        if (entry) {
-          try {
-            const range = new Range();
-            range.setStart(node, match.index);
-            range.setEnd(node, match.index + match[1].length);
-            if (entry.kind === 'leech') {
-              leechRanges.push(range);
-            } else if (entry.kind === 'due') {
-              dueRanges.push(range);
-            } else {
-              savedRanges.push(range);
-            }
-            hits.push({ range, entry });
-          } catch {
-            // Skip invalid DOM ranges
+      const matches = findMatchesInText(text, index, remaining);
+      for (let j = 0; j < matches.length; j += 1) {
+        const m = matches[j];
+        try {
+          const range = new Range();
+          range.setStart(node, m.start);
+          range.setEnd(node, m.end);
+          if (m.entry.kind === 'leech') {
+            leechRanges.push(range);
+          } else if (m.entry.kind === 'due') {
+            dueRanges.push(range);
+          } else {
+            savedRanges.push(range);
           }
+          hits.push({ range, entry: m.entry });
+        } catch {
+          // Skip invalid DOM ranges
         }
-        match = regex.exec(text);
       }
     }
 
@@ -680,30 +879,16 @@ export function createWebHighlighter({
     rangeEntries = hits;
   }
 
-  function applyFallbackMarks(textNodes, wordMap, regex) {
+  function applyFallbackMarks(textNodes, index) {
     let count = 0;
     const ops = [];
 
     for (let i = 0; i < textNodes.length; i += 1) {
-      if (count >= MAX_HIGHLIGHTS) break;
+      const remaining = MAX_HIGHLIGHTS - count;
+      if (remaining <= 0) break;
       const node = textNodes[i];
       const text = node.nodeValue || '';
-      regex.lastIndex = 0;
-      const matches = [];
-      let match = regex.exec(text);
-      while (match && count + matches.length < MAX_HIGHLIGHTS) {
-        const matchedKey = match[1].toLowerCase();
-        const entry = wordMap.get(matchedKey);
-        if (entry) {
-          matches.push({
-            start: match.index,
-            end: match.index + match[1].length,
-            text: match[1],
-            entry,
-          });
-        }
-        match = regex.exec(text);
-      }
+      const matches = findMatchesInText(text, index, remaining);
       if (matches.length > 0) {
         ops.push({ node, text, matches });
         count += matches.length;
@@ -751,16 +936,16 @@ export function createWebHighlighter({
     if (!enabled || !document.body) return;
     if (typeof isSuppressed === 'function' && isSuppressed()) return;
 
-    const { map, regex } = buildWordIndex(words, scope, dismissedIds, dismissedWords);
-    if (!regex || map.size === 0) return;
+    const index = buildWordIndex(words, scope, dismissedIds, dismissedWords);
+    if (!index.phraseRegex && !index.singleRegex) return;
 
     const textNodes = collectSafeTextNodes(document.body);
     if (textNodes.length === 0) return;
 
     if (supportsCssHighlights()) {
-      applyCssHighlights(textNodes, map, regex);
+      applyCssHighlights(textNodes, index);
     } else {
-      applyFallbackMarks(textNodes, map, regex);
+      applyFallbackMarks(textNodes, index);
     }
   }
 
@@ -935,6 +1120,34 @@ export function createWebHighlighter({
 
       words = words.filter((w) => !isDismissedItem(w));
       pruneActiveHighlights();
+    },
+    syncDismissedToday(entry) {
+      if (!entry || typeof entry !== 'object') return;
+      const todayStr = getLocalTodayString();
+      if (entry.date !== todayStr) return;
+      let added = false;
+      if (Array.isArray(entry.ids)) {
+        for (let i = 0; i < entry.ids.length; i += 1) {
+          const id = String(entry.ids[i] || '').trim();
+          if (id && !dismissedIds.has(id)) {
+            dismissedIds.add(id);
+            added = true;
+          }
+        }
+      }
+      if (Array.isArray(entry.words)) {
+        for (let i = 0; i < entry.words.length; i += 1) {
+          const w = String(entry.words[i] || '').trim().toLowerCase();
+          if (w && !dismissedWords.has(w)) {
+            dismissedWords.add(w);
+            added = true;
+          }
+        }
+      }
+      if (added) {
+        words = words.filter((w) => !isDismissedItem(w));
+        pruneActiveHighlights();
+      }
     },
     refresh,
     clear,

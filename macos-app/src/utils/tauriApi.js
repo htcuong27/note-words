@@ -15,6 +15,8 @@ export const api = {
   deleteWord: (id, lang) => invoke('delete_word', { id, lang: lang || null }),
   reviewWord: (id, quality, lang) =>
     invoke('review_word', { input: { id, quality, lang: lang || null } }),
+  reviewWordsBatch: (items, lang) =>
+    invoke('review_words_batch', { input: { items, lang: lang || null } }),
   previewIntervals: (word, uiLang, speed = null) =>
     invoke('preview_intervals', { word, uiLang, speed }),
   getLeeches: (lang = null) =>

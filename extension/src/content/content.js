@@ -14,11 +14,15 @@ import {
   MAX_WORD_LENGTH,
   cleanSelectedWord,
   extractContext,
+  extractPhraseContextFromRange,
+  getWordAtPoint,
   isEditableTarget,
 } from './contextExtractor';
 import { createShadowUi } from './shadowUi';
 import { createWebBridge } from './webBridge';
 import { createWebHighlighter } from './webHighlighter';
+import { createArticleScanner } from './articleScanner';
+import { createYouTubeBridge, isYouTubeWatchPage } from './youtubeBridge';
 import { calculateSM2, formatIntervalLabel } from './sm2';
 
 function normalizeHostname(rawUrlOrHost) {
@@ -52,10 +56,90 @@ function normalizeHostname(rawUrlOrHost) {
   let webHighlightScope = 'due_only';
   let selectionTimer = null;
   let toolbarScrollAnchor = null;
+  let battleActive = false;
+  let battlePaused = false;
+  let battleCandidate = null; // { word, range, rect, context }
   const SCROLL_HIDE_THRESHOLD_PX = 24;
 
   const t = () => getContentCopy(uiLang);
   const webBridge = createWebBridge();
+
+  const isBattleLive = () => battleActive && !battlePaused;
+
+  function safeSendMessage(msg) {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+        chrome.runtime.sendMessage(msg).catch(() => {});
+      }
+    } catch {
+      // Ignore invalidated extension context errors
+    }
+  }
+
+  const articleScanner = createArticleScanner({
+    onIndexReady: (index) => {
+      if (!isBattleLive()) return;
+      safeSendMessage({
+        type: 'BATTLE_STORE_PAGE_INDEX',
+        index,
+      });
+    },
+  });
+
+  const youtubeBridge = createYouTubeBridge({
+    isActiveAndUnpaused: () => isBattleLive(),
+    sendMessage: safeSendMessage,
+  });
+
+  function applyBattleState(nextActive, nextPaused) {
+    battleActive = Boolean(nextActive);
+    battlePaused = Boolean(nextPaused);
+
+    if (isBattleLive()) {
+      if (ui.isVisible() && !isSaving) hideButton();
+      if (isYouTubeWatchPage()) {
+        articleScanner.cancel();
+        youtubeBridge.start();
+      } else {
+        youtubeBridge.cancel();
+        articleScanner.start();
+      }
+    } else {
+      battleCandidate = null;
+      ui.hideBattleChip();
+      articleScanner.cancel();
+      youtubeBridge.cancel();
+      if (!battleActive) {
+        articleScanner.clearCapturedMarks();
+      }
+    }
+  }
+
+  function triggerBattleCapture(candidate) {
+    if (!candidate?.word) return;
+    ui.hideBattleChip();
+    battleCandidate = null;
+
+    if (candidate.rect) {
+      ui.playFlyToPanel(candidate.rect, candidate.word);
+    }
+    if (candidate.range && !isYouTubeWatchPage()) {
+      articleScanner.markCapturedRange(candidate.word, candidate.range);
+    }
+
+    const captureId = `cap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    safeSendMessage({
+      type: 'BATTLE_CAPTURE_WORD',
+      payload: {
+        captureId,
+        word: candidate.word,
+        context: candidate.context || candidate.word,
+        sourceUrl: window.location.href,
+        sourceType: isYouTubeWatchPage() ? 'video' : 'article',
+        pageTitle: String(document.title || '').slice(0, 140),
+      },
+    });
+  }
 
   let lookupSeq = 0;
 
@@ -72,6 +156,11 @@ function normalizeHostname(rawUrlOrHost) {
     },
     onSave: () => {
       handleSaveClick();
+    },
+    onBattleCapture: () => {
+      if (battleCandidate) {
+        triggerBattleCapture(battleCandidate);
+      }
     },
   });
 
@@ -155,7 +244,10 @@ function normalizeHostname(rawUrlOrHost) {
       const isAllScope = webHighlightScope === 'all';
       const cacheKey = isAllScope ? 'CACHED_ALL_WORDS' : 'CACHED_DUE_WORDS';
       if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-        const local = await chrome.storage.local.get([cacheKey]);
+        const local = await chrome.storage.local.get([cacheKey, 'WEB_HL_REVIEWED_TODAY_V1']);
+        if (local.WEB_HL_REVIEWED_TODAY_V1) {
+          highlighter.syncDismissedToday(local.WEB_HL_REVIEWED_TODAY_V1);
+        }
         const cached = Array.isArray(local[cacheKey]) ? local[cacheKey] : [];
         if (cached.length > 0) {
           highlighter.updateWords(cached);
@@ -242,6 +334,16 @@ function normalizeHostname(rawUrlOrHost) {
         targetTop: 0,
         targetLeft: 0,
       };
+      if (isBattleLive() && !isYouTubeWatchPage()) {
+        battleCandidate = {
+          word,
+          range: range.cloneRange(),
+          rect,
+          context: extractPhraseContextFromRange(range, word),
+        };
+        ui.showBattleChip(rect, word);
+        return;
+      }
       ui.positionToolbar(rect);
     }, delayMs);
   }
@@ -293,9 +395,23 @@ function normalizeHostname(rawUrlOrHost) {
 
   syncSettings();
 
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    chrome.runtime
+      .sendMessage({ type: 'BATTLE_GET_STATE' })
+      .then((res) => {
+        if (res?.ok) {
+          applyBattleState(res.active, res.paused);
+        }
+      })
+      .catch(() => {});
+  }
+
   if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName === 'local') {
+        if (changes.WEB_HL_REVIEWED_TODAY_V1) {
+          highlighter.syncDismissedToday(changes.WEB_HL_REVIEWED_TODAY_V1.newValue);
+        }
         if (changes.CACHED_DUE_WORDS && webHighlightScope !== 'all') {
           const nextWords = Array.isArray(changes.CACHED_DUE_WORDS.newValue)
             ? changes.CACHED_DUE_WORDS.newValue
@@ -428,10 +544,76 @@ function normalizeHostname(rawUrlOrHost) {
     await sendSavePayload({ ...currentPayload }, { showToolbarSpinner: true });
   }
 
-  // Handle Context Menu and Keyboard Shortcut (`Alt+S`) triggers from background SW
+  // Handle Context Menu, Keyboard Shortcut (`Alt+S`), and Battle Mode messages
   if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-      if (!message || message.type !== 'SAVE_CURRENT_SELECTION') {
+      if (!message?.type) return false;
+
+      if (message.type === 'BATTLE_STATE_SYNC') {
+        applyBattleState(message.active, message.paused);
+        sendResponse({ ok: true });
+        return false;
+      }
+
+      if (message.type === 'BATTLE_RESCAN_PAGE') {
+        if (message.forceActivate) {
+          battleActive = true;
+          battlePaused = Boolean(message.paused);
+        }
+        if (battlePaused) {
+          sendResponse({ ok: false, reason: 'PAUSED' });
+          return false;
+        }
+        if (isYouTubeWatchPage()) {
+          youtubeBridge.start({ force: true });
+          sendResponse({ ok: true, mode: 'video', started: true });
+          return false;
+        }
+        articleScanner.start({ force: true });
+        sendResponse({ ok: true, mode: 'article', started: true });
+        return false;
+      }
+
+      if (message.type === 'BATTLE_SCROLL_TO_TERM') {
+        const rect = articleScanner.scrollToTerm(message.paragraphIdx, message.term);
+        if (rect) {
+          setTimeout(() => {
+            const freshRect = articleScanner.scrollToTerm(message.paragraphIdx, message.term);
+            if (freshRect) ui.showBattleCapturedPulse(freshRect);
+          }, 320);
+        }
+        sendResponse({ ok: Boolean(rect) });
+        return false;
+      }
+
+      if (message.type === 'BATTLE_UNMARK_WORD') {
+        articleScanner.unmarkWord(message.word);
+        sendResponse({ ok: true });
+        return false;
+      }
+
+      if (message.type === 'BATTLE_YT_GET_SNAPSHOT') {
+        sendResponse({ ok: true, snapshot: youtubeBridge.getSnapshot() });
+        return false;
+      }
+
+      if (message.type === 'BATTLE_YT_START_NOW') {
+        if (!battlePaused) {
+          battleActive = true;
+        }
+        if (isBattleLive() && isYouTubeWatchPage()) {
+          youtubeBridge.start();
+        }
+        sendResponse({ ok: true, snapshot: youtubeBridge.getSnapshot() });
+        return false;
+      }
+
+      if (message.type === 'BATTLE_YT_CONTROL') {
+        sendResponse(youtubeBridge.handleControl(message));
+        return false;
+      }
+
+      if (message.type !== 'SAVE_CURRENT_SELECTION') {
         return false;
       }
 
@@ -469,8 +651,39 @@ function normalizeHostname(rawUrlOrHost) {
       if (ui.isHostEvent(event.target)) return;
       if (isEditableTarget(event.target)) {
         hideButton();
+        ui.hideBattleChip();
+        battleCandidate = null;
         return;
       }
+
+      if (isBattleLive() && !isYouTubeWatchPage()) {
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+          scheduleSelectionCheck(10);
+          return;
+        }
+        const hit = getWordAtPoint(event.clientX, event.clientY);
+        if (hit) {
+          const context = extractPhraseContextFromRange(hit.range, hit.word);
+          const candidate = {
+            word: hit.word,
+            range: hit.range,
+            rect: hit.rect,
+            context,
+          };
+          if (event.altKey) {
+            triggerBattleCapture(candidate);
+          } else {
+            battleCandidate = candidate;
+            ui.showBattleChip(hit.rect, hit.word);
+          }
+          return;
+        }
+        battleCandidate = null;
+        ui.hideBattleChip();
+        return;
+      }
+
       scheduleSelectionCheck(10);
     },
     { passive: true }
@@ -483,6 +696,10 @@ function normalizeHostname(rawUrlOrHost) {
       if (ui.isVisible() && !isSaving) {
         hideButton();
       }
+      if (ui.isBattleChipVisible()) {
+        ui.hideBattleChip();
+        battleCandidate = null;
+      }
       if (ui.isRecallVisible()) {
         ui.hideRecallPopover();
       }
@@ -493,6 +710,10 @@ function normalizeHostname(rawUrlOrHost) {
   window.addEventListener(
     'scroll',
     (event) => {
+      if (ui.isBattleChipVisible()) {
+        ui.hideBattleChip();
+        battleCandidate = null;
+      }
       if (!ui.isVisible() || isSaving) return;
 
       const target = event.target;
@@ -533,7 +754,36 @@ function normalizeHostname(rawUrlOrHost) {
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       if (ui.isVisible() && !isSaving) hideButton();
+      if (ui.isBattleChipVisible()) {
+        ui.hideBattleChip();
+        battleCandidate = null;
+      }
       if (ui.isRecallVisible()) ui.hideRecallPopover();
+    }
+  });
+
+  function cancelPageBattleWork(reason) {
+    articleScanner.cancel();
+    youtubeBridge.cancel();
+    ui.hideBattleChip();
+    battleCandidate = null;
+    if (battleActive) {
+      safeSendMessage({ type: 'BATTLE_CANCEL_TAB_WORK', reason });
+    }
+  }
+
+  window.addEventListener('pagehide', () => cancelPageBattleWork('pagehide'));
+  window.addEventListener('beforeunload', () => cancelPageBattleWork('beforeunload'));
+  window.addEventListener('popstate', () => {
+    cancelPageBattleWork('popstate');
+    if (isBattleLive() && !isYouTubeWatchPage()) {
+      articleScanner.start({ force: true });
+    }
+  });
+  window.addEventListener('hashchange', () => {
+    if (isBattleLive() && !isYouTubeWatchPage()) {
+      articleScanner.cancel();
+      articleScanner.start({ force: true });
     }
   });
 

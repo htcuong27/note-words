@@ -87,7 +87,11 @@ export default function App() {
         authSession.idToken ||
         authSession.accessToken)
   );
-  const isReady = offlineMode || (isAuthenticated && Boolean(appState?.config?.gasUrl));
+  const isReady =
+    offlineMode ||
+    (isAuthenticated &&
+      (appState?.config?.syncBackend === 'd1' ||
+        Boolean(appState?.config?.gasUrl)));
 
   const showToast = useCallback((message, tone = 'info') => {
     setToast({ message, tone, id: Date.now() });
@@ -346,7 +350,7 @@ export default function App() {
   }, []);
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[var(--nw-bg)] text-[var(--nw-ink)]">
+    <div className="fixed inset-0 flex flex-col overflow-hidden bg-[var(--nw-bg)] text-[var(--nw-ink)]">
       <TitlebarNav
         activeTab={activeTab}
         onNavigate={setActiveTab}
@@ -364,10 +368,10 @@ export default function App() {
       />
 
       <main
-        className={`min-h-0 flex-1 px-6 py-6 ${
+        className={`min-h-0 flex-1 overscroll-none px-6 py-6 ${
           isReady && activeTab === 'list'
             ? 'flex flex-col overflow-hidden'
-            : 'overflow-y-auto'
+            : 'overflow-y-auto scroll-pt-4'
         }`}
       >
         <div

@@ -72,6 +72,8 @@ export default function MiniDrillModal({
   const [results, setResults] = useState([]);
   const [ratingsById, setRatingsById] = useState({});
   const [saving, setSaving] = useState(false);
+  const [savingAction, setSavingAction] = useState(null); // 'next' | 'close' | null
+  const [sessionReviewedIds, setSessionReviewedIds] = useState(() => new Set());
   const [showTier2Ipa, setShowTier2Ipa] = useState(false);
   const [timedOut, setTimedOut] = useState(false);
 
@@ -79,6 +81,7 @@ export default function MiniDrillModal({
   const bonusTimerRef = useRef(null);
   const mountedRef = useRef(true);
   const advancingRef = useRef(false);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -89,10 +92,8 @@ export default function MiniDrillModal({
     };
   }, []);
 
-  // Initialize fresh drill session when opened
-  useEffect(() => {
-    if (!open) return;
-    const picked = pickDrillWords(words, 5);
+  const startRound = useCallback((pool) => {
+    const picked = pickDrillWords(pool, 5);
     setDrillWords(picked);
     setCurrentIdx(0);
     setTypedValue('');
@@ -104,6 +105,7 @@ export default function MiniDrillModal({
     setResults([]);
     setRatingsById({});
     setSaving(false);
+    setSavingAction(null);
     setShowTier2Ipa(false);
     setTimedOut(false);
     advancingRef.current = false;
@@ -111,7 +113,24 @@ export default function MiniDrillModal({
     requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
-  }, [open, words]);
+  }, []);
+
+  // Initialize fresh drill session only when transitioning from closed -> open
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      setSessionReviewedIds(new Set());
+      startRound(words);
+    }
+    wasOpenRef.current = open;
+  }, [open, words, startRound]);
+
+  const remainingWords = useMemo(() => {
+    const currentIds = new Set(drillWords.map((w) => w.id));
+    return (Array.isArray(words) ? words : []).filter(
+      (w) => w && !sessionReviewedIds.has(w.id) && !currentIds.has(w.id)
+    );
+  }, [words, drillWords, sessionReviewedIds]);
+  const nextBatchSize = Math.min(5, remainingWords.length);
 
   const currentWordObj = drillWords[currentIdx] || null;
   const targetWord = currentWordObj?.word || '';
@@ -320,9 +339,10 @@ export default function MiniDrillModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, status, handleHint, targetWord, lang, onClose]);
 
-  const handleSave = async () => {
+  const handleSave = async ({ continueNext = false } = {}) => {
     if (saving) return;
     setSaving(true);
+    setSavingAction(continueNext ? 'next' : 'close');
     try {
       const payload = results.map((r) => ({
         wordId: r.wordId,
@@ -333,9 +353,19 @@ export default function MiniDrillModal({
         gaveUp: Boolean(r.gaveUp),
       }));
       await onSaveResults?.(payload);
-      onClose?.();
+      if (continueNext && remainingWords.length > 0) {
+        const nextReviewed = new Set(sessionReviewedIds);
+        for (const r of payload) {
+          if (r.wordId) nextReviewed.add(r.wordId);
+        }
+        setSessionReviewedIds(nextReviewed);
+        startRound(remainingWords);
+      } else {
+        onClose?.();
+      }
     } finally {
       setSaving(false);
+      setSavingAction(null);
     }
   };
 
@@ -648,23 +678,57 @@ export default function MiniDrillModal({
               })}
             </ul>
 
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={onClose}
-                className="cursor-pointer rounded-xl border border-stone-200 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-200"
-              >
-                {t.closeBtn}
-              </button>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={saving}
-                onClick={handleSave}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-800 disabled:opacity-50"
+                onClick={onClose}
+                className="cursor-pointer rounded-xl border border-stone-200 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-50 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-200"
               >
-                {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                <span>{saving ? t.saving : t.saveBtn}</span>
+                {t.closeBtn}
               </button>
+              {remainingWords.length > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSave({ continueNext: false })}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200"
+                  >
+                    {saving && savingAction === 'close' && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    )}
+                    <span>
+                      {saving && savingAction === 'close' ? t.saving : t.saveAndCloseBtn}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSave({ continueNext: true })}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-800 disabled:opacity-50"
+                  >
+                    {saving && savingAction === 'next' && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    )}
+                    <span>
+                      {saving && savingAction === 'next'
+                        ? t.saving
+                        : t.saveAndNextBtn(nextBatchSize)}
+                    </span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleSave({ continueNext: false })}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-800 disabled:opacity-50"
+                >
+                  {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                  <span>{saving ? t.saving : t.saveBtn}</span>
+                </button>
+              )}
             </div>
           </div>
         )}
